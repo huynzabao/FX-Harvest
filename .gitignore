@@ -3,14 +3,17 @@
 .AppleDouble
 .LSOverride
 
-# Environment & secrets
+# Environment & local config
 .env
 .env.*
+config.json
 
-# Python & Jupyter
+# Python & virtual environments
 __pycache__/
 *.py[cod]
 *$py.class
+.venv/
+venv/
 .ipynb_checkpoints/
 
 # App cache & temporary files
