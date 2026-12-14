@@ -1,0 +1,4 @@
+{
+  "_comment": "FX Harvest uses public Vietcombank & Eximbank endpoints and does not require an API key.",
+  "api_key": ""
+}
