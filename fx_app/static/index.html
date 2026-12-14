@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FX Harvest · Cào tỷ giá VCB & Eximbank</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="app.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2322c55e'/><path d='M8 21l5-6 4 3 7-9' stroke='%23052e16' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+</head>
+<body>
+  <a href="#view" class="skip-link">Bỏ qua tới nội dung</a>
+  <div class="app">
+    <!-- ============================ SIDEBAR ============================ -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M7 22l6-7 4 3 8-10" /></svg>
+        </div>
+        <div>
+          <div class="brand-name">FX Harvest</div>
+          <div class="brand-sub">Cào tỷ giá ngân hàng</div>
+        </div>
+        <button class="icon-btn" id="themeBtn" title="Đổi giao diện sáng/tối (T)" aria-label="Đổi giao diện sáng/tối">
+          <svg class="i-sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="i-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>
+        </button>
+      </div>
+
+      <form id="form" class="panel-scroll" autocomplete="off">
+        <!-- Banks -->
+        <section class="field">
+          <span class="field-label">Ngân hàng</span>
+          <div class="bank-grid">
+            <label class="bank-card vcb">
+              <input type="checkbox" name="bank" value="vcb" checked />
+              <span class="bank-dot">VCB</span>
+              <span class="bank-text"><b>Vietcombank</b><small>Mua TM · Mua CK · Bán</small></span>
+              <span class="check"></span>
+            </label>
+            <label class="bank-card exim">
+              <input type="checkbox" name="bank" value="exim" checked />
+              <span class="bank-dot">EIB</span>
+              <span class="bank-text"><b>Eximbank</b><small>Tỷ giá + Giá vàng</small></span>
+              <span class="check"></span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Dates -->
+        <section class="field">
+          <div class="field-head">
+            <span class="field-label">Thời gian</span>
+            <div class="seg" role="group" aria-label="Chế độ chọn ngày" id="modeSeg">
+              <button type="button" data-mode="single" class="active">Một ngày</button>
+              <button type="button" data-mode="range">Khoảng ngày</button>
+            </div>
+          </div>
+
+          <div class="date-row" id="dateRow">
+            <div class="date-box">
+              <label class="date-cap" id="startCap" for="start">Ngày</label>
+              <input type="date" id="start" required />
+            </div>
+            <div class="date-arrow range-only" aria-hidden="true">→</div>
+            <div class="date-box range-only">
+              <label class="date-cap" for="end">Đến ngày</label>
+              <input type="date" id="end" />
+            </div>
+          </div>
+          <div class="day-step single-only">
+            <button type="button" class="chip ghost" data-step="-1" title="Ngày trước (←)">‹ Hôm trước</button>
+            <button type="button" class="chip ghost" data-step="1" title="Ngày sau (→)">Hôm sau ›</button>
+          </div>
+
+          <div class="chips" id="presets">
+            <button type="button" class="chip" data-preset="today">Hôm nay</button>
+            <button type="button" class="chip" data-preset="yesterday">Hôm qua</button>
+            <button type="button" class="chip" data-preset="7">7 ngày</button>
+            <button type="button" class="chip" data-preset="30">30 ngày</button>
+            <button type="button" class="chip" data-preset="month">Tháng này</button>
+            <button type="button" class="chip" data-preset="lastmonth">Tháng trước</button>
+            <button type="button" class="chip" data-preset="quarter">Quý này</button>
+            <button type="button" class="chip" data-preset="ytd">Từ đầu năm</button>
+          </div>
+
+          <label class="toggle">
+            <input type="checkbox" id="skipWeekend" />
+            <span class="track"><span class="thumb"></span></span>
+            <span>Bỏ qua Thứ 7 & Chủ nhật</span>
+          </label>
+        </section>
+
+        <!-- Exim options -->
+        <section class="field exim-opts" id="eximOpts">
+          <details>
+            <summary>
+              <span>Tuỳ chọn Eximbank</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </summary>
+            <div class="opt-body">
+              <div class="opt-row">
+                <span>Bảng niêm yết</span>
+                <div class="seg small" id="quoteSeg">
+                  <button type="button" data-quote="latest" class="active">Cuối ngày</button>
+                  <button type="button" data-quote="first">Đầu ngày</button>
+                </div>
+              </div>
+              <div class="opt-row">
+                <span>Mã chi nhánh</span>
+                <input type="text" id="brcd" value="1000" class="mini-input" title="1000 = Hội sở" />
+              </div>
+              <label class="toggle">
+                <input type="checkbox" id="gold" checked />
+                <span class="track"><span class="thumb"></span></span>
+                <span>Lấy kèm giá vàng</span>
+              </label>
+            </div>
+          </details>
+        </section>
+
+        <section class="field">
+          <label class="toggle">
+            <input type="checkbox" id="useCache" checked />
+            <span class="track"><span class="thumb"></span></span>
+            <span>Dùng bộ nhớ đệm <small class="muted">(nhanh hơn với ngày cũ)</small></span>
+          </label>
+        </section>
+      </form>
+
+      <!-- Action + progress -->
+      <div class="action">
+        <div class="estimate" id="estimate" aria-live="polite">—</div>
+        <button class="btn primary big" id="runBtn" type="submit" form="form">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg>
+          <span>Cào dữ liệu</span>
+          <kbd>⌘↵</kbd>
+        </button>
+        <button class="btn danger big hidden" id="stopBtn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          <span>Dừng lại</span>
+        </button>
+
+        <div class="progress hidden" id="progress">
+          <div class="progress-top" role="status" aria-live="polite">
+            <span id="progText">0 / 0</span>
+            <span id="progEta" class="muted"></span>
+          </div>
+          <div class="bar"><div class="bar-fill" id="barFill"></div></div>
+          <div class="stat-pills">
+            <span class="pill ok"><i></i><b id="cOk">0</b> có dữ liệu</span>
+            <span class="pill empty"><i></i><b id="cEmpty">0</b> nghỉ</span>
+            <span class="pill err"><i></i><b id="cErr">0</b> lỗi</span>
+          </div>
+          <div class="heat" id="heat"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ============================ MAIN ============================ -->
+    <main class="main">
+      <div class="file-banner hidden" id="fileBanner" role="alert">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/></svg>
+        <div>
+          <b>Bạn đang mở file trực tiếp (file://) nên không cào được dữ liệu.</b><br />
+          <span class="muted">Hãy bấm đúp <code>fx_app/run.command</code> hoặc chạy <code>python3 fx_app/server.py</code>, rồi mở <code>http://127.0.0.1:8765</code>.</span>
+        </div>
+      </div>
+      <header class="topbar">
+        <button class="icon-btn mobile-only" id="menuBtn" title="Mở bảng điều khiển" aria-label="Mở bảng điều khiển">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <div class="title-block">
+          <h1 id="mainTitle">Tỷ giá ngoại tệ</h1>
+          <p id="mainSub" class="muted">Chọn ngân hàng và ngày bên trái, sau đó bấm <b>Cào dữ liệu</b>.</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn ghost" id="csvBtn" disabled title="Xuất CSV của bảng đang xem">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>
+            <span>CSV</span>
+          </button>
+          <button class="btn accent" id="xlsxBtn" disabled title="Xuất toàn bộ ra Excel (E)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg>
+            <span>Xuất Excel</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- KPIs -->
+      <section class="kpis" id="kpis"></section>
+
+      <!-- Tabs -->
+      <nav class="tabs" id="tabs" aria-label="Chế độ xem">
+        <button data-tab="table" class="active">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>
+          Bảng tỷ giá <span class="count" id="tcTable"></span>
+        </button>
+        <button data-tab="chart">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>
+          Biểu đồ
+        </button>
+        <button data-tab="compare">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v18M16 3v18M3 8h5M16 16h5"/></svg>
+          So sánh VCB ↔ EIB
+        </button>
+        <button data-tab="pivot">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+          Ma trận ngày × tiền tệ
+        </button>
+        <button data-tab="gold">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l3-8h10l3 8z"/><path d="M8 10l2-5h4l2 5"/></svg>
+          Giá vàng <span class="count" id="tcGold"></span>
+        </button>
+        <button data-tab="log">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
+          Nhật ký <span class="count" id="tcLog"></span>
+        </button>
+      </nav>
+
+      <section class="view" id="view" tabindex="-1">
+        <!-- empty state -->
+        <div class="empty-state" id="emptyState">
+          <div class="es-art" aria-hidden="true">
+            <svg viewBox="0 0 220 140">
+              <defs>
+                <linearGradient id="g1" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0" stop-color="var(--accent)" stop-opacity=".35"/>
+                  <stop offset="1" stop-color="var(--accent)" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <rect x="10" y="10" width="200" height="120" rx="14" class="es-card"/>
+              <path d="M28 46H192M28 70H192M28 94H192" class="es-grid"/>
+              <path d="M28 98 L60 90 L88 96 L118 74 L148 80 L190 58" class="es-line2"/>
+              <path d="M28 104 L60 82 L88 92 L118 60 L148 70 L190 36 L190 116 L28 116 Z" fill="url(#g1)"/>
+              <path d="M28 104 L60 82 L88 92 L118 60 L148 70 L190 36" class="es-line"/>
+              <circle cx="190" cy="36" r="5" class="es-dot"/>
+            </svg>
+          </div>
+          <h2>Sẵn sàng cào tỷ giá</h2>
+          <p class="muted">Dữ liệu lấy trực tiếp từ API công khai của Vietcombank và Eximbank, theo từng ngày.</p>
+          <div class="es-steps">
+            <div class="es-step"><b>01</b>Chọn ngân hàng (1 hoặc cả 2)</div>
+            <div class="es-step"><b>02</b>Chọn một ngày hoặc khoảng ngày</div>
+            <div class="es-step"><b>03</b>Bấm Cào dữ liệu → xem, so sánh, xuất Excel</div>
+          </div>
+          <div class="es-tips">
+            <div><kbd>⌘</kbd><kbd>↵</kbd> Cào dữ liệu</div>
+            <div><kbd>←</kbd><kbd>→</kbd> Đổi ngày</div>
+            <div><kbd>/</kbd> Tìm kiếm</div>
+            <div><kbd>E</kbd> Xuất Excel</div>
+          </div>
+          <button class="btn primary" id="quickToday">Lấy tỷ giá hôm nay</button>
+        </div>
+
+        <!-- TABLE -->
+        <div class="pane" data-pane="table">
+          <div class="toolbar">
+            <div class="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+              <input type="search" id="q" placeholder="Tìm mã hoặc tên tiền tệ…  (/)" aria-label="Tìm mã hoặc tên tiền tệ" />
+            </div>
+            <select id="fBank" class="select" aria-label="Lọc ngân hàng"><option value="">Tất cả ngân hàng</option><option value="VCB">Vietcombank</option><option value="EXIM">Eximbank</option></select>
+            <select id="fDate" class="select" aria-label="Lọc ngày"><option value="">Tất cả ngày</option></select>
+            <label class="toggle compact" title="Eximbank niêm yết USD theo mệnh giá (50-100, 5-20, <5). Bật để chỉ giữ dòng chính.">
+              <input type="checkbox" id="fMain" />
+              <span class="track"><span class="thumb"></span></span>
+              <span>Chỉ dòng chính</span>
+            </label>
+          </div>
+          <div class="cur-chips" id="curChips"></div>
+          <div class="table-wrap">
+            <table class="grid" id="fxTable">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="pager" id="pager"></div>
+        </div>
+
+        <!-- CHART -->
+        <div class="pane" data-pane="chart">
+          <div class="toolbar">
+            <select id="cCur" class="select" aria-label="Chọn tiền tệ"></select>
+            <div class="seg" id="cMetric">
+              <button type="button" data-m="cash_buy">Mua tiền mặt</button>
+              <button type="button" data-m="transfer_buy">Mua chuyển khoản</button>
+              <button type="button" data-m="transfer_sell" class="active">Bán ra</button>
+            </div>
+            <div class="legend" id="cLegend"></div>
+          </div>
+          <div class="chart-card">
+            <div class="chart-box" id="chartBox"></div>
+          </div>
+          <div class="chart-stats" id="chartStats"></div>
+        </div>
+
+        <!-- COMPARE -->
+        <div class="pane" data-pane="compare">
+          <div class="toolbar">
+            <select id="cmpDate" class="select" aria-label="Chọn ngày so sánh"></select>
+            <span class="hint muted">
+              <span class="tag better">★ Tốt hơn</span> Mua vào cao hơn = lợi cho người bán ngoại tệ · Bán ra thấp hơn = lợi cho người mua.
+            </span>
+          </div>
+          <div class="table-wrap">
+            <table class="grid" id="cmpTable"><thead></thead><tbody></tbody></table>
+          </div>
+        </div>
+
+        <!-- PIVOT -->
+        <div class="pane" data-pane="pivot">
+          <div class="toolbar">
+            <div class="seg" id="pBank">
+              <button type="button" data-b="VCB" class="active">Vietcombank</button>
+              <button type="button" data-b="EXIM">Eximbank</button>
+            </div>
+            <select id="pMetric" class="select" aria-label="Chỉ số">
+              <option value="transfer_sell">Bán ra (CK)</option>
+              <option value="transfer_buy">Mua chuyển khoản</option>
+              <option value="cash_buy">Mua tiền mặt</option>
+              <option value="cash_sell">Bán tiền mặt</option>
+            </select>
+            <label class="toggle compact">
+              <input type="checkbox" id="pDelta" />
+              <span class="track"><span class="thumb"></span></span>
+              <span>Tô màu tăng/giảm</span>
+            </label>
+          </div>
+          <div class="table-wrap">
+            <table class="grid pivot" id="pivotTable"><thead></thead><tbody></tbody></table>
+          </div>
+        </div>
+
+        <!-- GOLD -->
+        <div class="pane" data-pane="gold">
+          <div class="toolbar">
+            <select id="gDate" class="select" aria-label="Lọc ngày"><option value="">Tất cả ngày</option></select>
+          </div>
+          <div class="table-wrap">
+            <table class="grid" id="goldTable"><thead></thead><tbody></tbody></table>
+          </div>
+        </div>
+
+        <!-- LOG -->
+        <div class="pane" data-pane="log">
+          <div class="toolbar">
+            <div class="seg" id="logFilter">
+              <button type="button" data-f="" class="active">Tất cả</button>
+              <button type="button" data-f="ok">Có dữ liệu</button>
+              <button type="button" data-f="empty">Ngày nghỉ</button>
+              <button type="button" data-f="error">Lỗi</button>
+            </div>
+            <button class="btn ghost small" id="clearCache" type="button">Xoá bộ nhớ đệm</button>
+          </div>
+          <div class="log" id="log"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="tooltip" id="tip"></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <div class="scrim" id="scrim"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

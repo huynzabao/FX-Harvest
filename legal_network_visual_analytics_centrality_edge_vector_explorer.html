@@ -1,0 +1,2078 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Legal Network Visual Analytics — Centrality &amp; Edge Vector Explorer</title>
+
+  <!-- Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            slate: {
+              850: '#151e2e',
+              925: '#0c1322',
+              950: '#070b14',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- D3.js v7 CDN -->
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #070b14;
+      color: #e2e8f0;
+      overflow: hidden;
+    }
+
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0c1322; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334155; }
+
+    /* Graph Canvas Background Grid */
+    .canvas-grid {
+      background-color: #070b14;
+      background-image:
+        radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+
+    /* SVG Elements */
+    .node-circle {
+      transition: opacity 0.2s ease, stroke-width 0.2s ease, filter 0.2s ease;
+      cursor: pointer;
+    }
+    .node-label {
+      pointer-events: none;
+      user-select: none;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95), 0 0 2px rgba(0, 0, 0, 0.9);
+      transition: opacity 0.2s ease;
+    }
+    .edge-visible {
+      fill: none;
+      transition: opacity 0.2s ease, stroke-width 0.2s ease;
+      pointer-events: none;
+    }
+    .edge-hit {
+      fill: none;
+      stroke: transparent;
+      stroke-width: 14px;
+      cursor: pointer;
+    }
+    .dimmed {
+      opacity: 0.12 !important;
+    }
+    .edge-highlighted {
+      opacity: 1 !important;
+      filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.75));
+    }
+    .node-selected {
+      stroke: #ffffff !important;
+      stroke-width: 3.5px !important;
+      filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.55));
+    }
+    .path-highlight-node {
+      stroke: #facc15 !important;
+      stroke-width: 3.5px !important;
+      filter: drop-shadow(0 0 10px rgba(250, 204, 21, 0.7));
+    }
+    .path-highlight-edge {
+      stroke: #facc15 !important;
+      opacity: 1 !important;
+      filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.8));
+    }
+
+    /* Tooltip */
+    #va-tooltip {
+      pointer-events: none;
+      transition: opacity 0.12s ease;
+    }
+
+    /* Sidebar collapse transition */
+    #left-sidebar {
+      transition: width 0.22s ease, opacity 0.2s ease;
+    }
+    #left-sidebar.collapsed {
+      width: 0px !important;
+      min-width: 0px !important;
+      padding: 0 !important;
+      border-right-width: 0 !important;
+      overflow: hidden;
+      opacity: 0;
+    }
+  </style>
+</head>
+<body class="h-screen w-screen flex flex-col select-none">
+
+  <!-- ==================== HEADER ==================== -->
+  <header class="h-14 shrink-0 bg-slate-925 border-b border-slate-800 px-4 flex items-center justify-between gap-3 z-30">
+    <!-- Left: Brand & Sidebar Toggle -->
+    <div class="flex items-center gap-3 min-w-0">
+      <button id="btn-toggle-left" title="Thu gọn / Mở rộng bộ lọc"
+        class="p-2 rounded-lg bg-slate-850 hover:bg-slate-800 border border-slate-700/70 text-slate-300 transition">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
+        </svg>
+      </button>
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 via-purple-500 to-emerald-500 flex items-center justify-center shrink-0 shadow-lg shadow-blue-500/20">
+          <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/>
+            <path d="M8.2 7.2L15.8 7.2M7.3 8.2L10.8 15.8M16.7 8.2L13.2 15.8"/>
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-sm font-bold text-slate-100 truncate tracking-tight">
+            Legal Network Visual Analytics <span class="text-sky-400 font-medium hidden sm:inline">— Centrality &amp; Edge Vector Explorer</span>
+          </h1>
+          <p class="text-[11px] text-slate-400 truncate hidden md:block">
+            Hệ thống Thông tư 99/2025/TT-BTC &amp; Mạng lưới Pháp lý Kế toán – Thuế – Kiểm toán Việt Nam
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center: Live KPIs -->
+    <div class="hidden xl:flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-1.5 font-mono text-xs">
+      <div class="flex items-center gap-1.5 pr-2.5 border-r border-slate-800">
+        <span class="text-slate-500">Nodes</span>
+        <span id="kpi-nodes" class="text-sky-400 font-semibold">39</span>
+      </div>
+      <div class="flex items-center gap-1.5 pr-2.5 border-r border-slate-800">
+        <span class="text-slate-500">Edges</span>
+        <span id="kpi-edges" class="text-emerald-400 font-semibold">58</span>
+      </div>
+      <div class="flex items-center gap-1.5 pr-2.5 border-r border-slate-800">
+        <span class="text-slate-500">Density</span>
+        <span id="kpi-density" class="text-purple-400 font-semibold">0.039</span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <span class="text-slate-500">Top Hub</span>
+        <span id="kpi-hub" class="text-amber-400 font-semibold">TT 99/2025</span>
+      </div>
+    </div>
+
+    <!-- Right: Action Buttons -->
+    <div class="flex items-center gap-2 shrink-0">
+      <button id="btn-path-mode"
+        class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-700 bg-slate-850 hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 transition"
+        title="Click 2 văn bản để tìm đường đi ngắn nhất">
+        <svg class="w-3.5 h-3.5 text-amber-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7"/>
+        </svg>
+        <span class="hidden sm:inline">Tìm đường đi</span>
+      </button>
+
+      <button id="btn-open-modal"
+        class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1.5 transition shadow-sm shadow-sky-600/30">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
+        </svg>
+        <span class="hidden sm:inline">Thêm Node / Edge</span>
+      </button>
+
+      <button id="btn-reset-view"
+        class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-700 bg-slate-850 hover:bg-slate-800 text-slate-300 transition"
+        title="Đặt lại góc nhìn & bộ lọc">
+        Reset View
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN 3-COLUMN WORKSPACE ==================== -->
+  <div class="flex-1 flex min-h-0 overflow-hidden relative">
+
+    <!-- ========== LEFT SIDEBAR: CONTROLS (265px) ========== -->
+    <aside id="left-sidebar" class="w-[265px] min-w-[265px] shrink-0 bg-slate-925 border-r border-slate-800 flex flex-col overflow-y-auto p-3.5 gap-4 z-20">
+
+      <!-- Quick Search -->
+      <div>
+        <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Tìm nhanh văn bản</label>
+        <div class="relative">
+          <input id="search-input" type="text" placeholder="Gõ 99, 200, 123, 181, VAS..."
+            class="w-full bg-slate-950 border border-slate-700/80 focus:border-sky-500 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none transition" />
+          <svg class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="7"/><path stroke-linecap="round" d="M20 20l-3.5-3.5"/>
+          </svg>
+        </div>
+        <div id="search-results" class="mt-1 hidden max-h-36 overflow-y-auto bg-slate-950 border border-slate-800 rounded-lg divide-y divide-slate-800/80"></div>
+      </div>
+
+      <!-- Node Size Encoding (Centrality) -->
+      <div>
+        <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Kích thước Node (Centrality)</label>
+        <select id="centrality-select"
+          class="w-full bg-slate-950 border border-slate-700/80 focus:border-sky-500 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 outline-none">
+          <option value="pagerank" selected>PageRank Centrality</option>
+          <option value="betweenness">Betweenness Centrality (Brandes)</option>
+          <option value="degree">Total Degree Centrality</option>
+          <option value="inDegree">In-Degree (Được dẫn chiếu / thay thế)</option>
+          <option value="outDegree">Out-Degree (Chủ động tác động)</option>
+          <option value="closeness">Harmonic Closeness Centrality</option>
+        </select>
+      </div>
+
+      <!-- Graph Layout -->
+      <div>
+        <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Bố cục đồ thị (Layout)</label>
+        <div class="grid grid-cols-1 gap-1.5" id="layout-buttons">
+          <button data-layout="force" class="layout-btn active text-left px-2.5 py-1.5 rounded-lg text-xs font-medium border border-sky-500/70 bg-sky-500/15 text-sky-300 flex items-center justify-between transition">
+            <span>1. Force-Directed (Mô phỏng lực)</span>
+            <span class="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
+          </button>
+          <button data-layout="hierarchy" class="layout-btn text-left px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-800 bg-slate-950/60 hover:bg-slate-850 text-slate-300 flex items-center justify-between transition">
+            <span>2. Phân tầng Pháp lý (Hierarchy)</span>
+          </button>
+          <button data-layout="radial" class="layout-btn text-left px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-800 bg-slate-950/60 hover:bg-slate-850 text-slate-300 flex items-center justify-between transition">
+            <span>3. Vòng tròn Centrality (Radial)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Filter: Node Types -->
+      <div>
+        <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Loại văn bản (Nodes)</div>
+        <div class="space-y-1.5 text-xs">
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-node-type accent-blue-500 rounded" value="law" checked />
+              <span class="w-2.5 h-2.5 rounded-full bg-[#3b82f6]"></span>
+              <span>Luật / Bộ luật</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-law">0</span>
+          </label>
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-node-type accent-purple-500 rounded" value="decree" checked />
+              <span class="w-2.5 h-2.5 rounded-full bg-[#a855f7]"></span>
+              <span>Nghị định</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-decree">0</span>
+          </label>
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-node-type accent-emerald-500 rounded" value="circular" checked />
+              <span class="w-2.5 h-2.5 rounded-full bg-[#10b981]"></span>
+              <span>Thông tư / QĐ</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-circular">0</span>
+          </label>
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-node-type accent-amber-500 rounded" value="standard" checked />
+              <span class="w-2.5 h-2.5 rounded-full bg-[#f59e0b]"></span>
+              <span>Chuẩn mực (VAS/VSA)</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-standard">0</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Filter: Edge Vector Types -->
+      <div>
+        <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Loại Edge Vector</div>
+        <div class="space-y-1.5 text-xs">
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-edge-type accent-sky-400 rounded" value="guides" checked />
+              <span class="w-4 h-0.5 bg-[#38bdf8]"></span>
+              <span>Hướng dẫn / Căn cứ</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-guides">0</span>
+          </label>
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-edge-type accent-rose-500 rounded" value="replaces" checked />
+              <span class="w-4 h-0 border-t-2 border-dashed border-[#f43f5e]"></span>
+              <span>Thay thế / Bãi bỏ</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-replaces">0</span>
+          </label>
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-edge-type accent-orange-400 rounded" value="amends" checked />
+              <span class="w-4 h-0.5 bg-[#fb923c]"></span>
+              <span>Sửa đổi / Bổ sung</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-amends">0</span>
+          </label>
+          <label class="flex items-center justify-between cursor-pointer hover:text-white">
+            <span class="flex items-center gap-2">
+              <input type="checkbox" class="filter-edge-type accent-emerald-400 rounded" value="references" checked />
+              <span class="w-4 h-0 border-t-2 border-dotted border-[#34d399]"></span>
+              <span>Dẫn chiếu / Phối hợp</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" id="cnt-references">0</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Filter: Status -->
+      <div>
+        <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Trạng thái hiệu lực</div>
+        <div class="space-y-1.5 text-xs">
+          <label class="flex items-center gap-2 cursor-pointer hover:text-white">
+            <input type="checkbox" class="filter-status accent-emerald-500 rounded" value="active" checked />
+            <span class="w-2.5 h-2.5 rounded-full border-2 border-emerald-400 bg-emerald-400/20"></span>
+            <span>Đang hiệu lực (Active)</span>
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer hover:text-white">
+            <input type="checkbox" class="filter-status accent-slate-400 rounded" value="replaced" checked />
+            <span class="w-2.5 h-2.5 rounded-full border border-dashed border-slate-400 bg-slate-500/20"></span>
+            <span>Hết hiệu lực / Bị thay thế</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Analysis Toggles -->
+      <div class="pt-2 border-t border-slate-800 space-y-2.5 text-xs">
+        <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Tùy chọn trực quan &amp; Thuật toán</div>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-300">Hạt dòng chảy Edge Vector</span>
+          <input id="toggle-particles" type="checkbox" checked class="accent-sky-500 w-3.5 h-3.5" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-slate-300">Hiện nhãn tất cả Node</span>
+          <input id="toggle-labels" type="checkbox" checked class="accent-sky-500 w-3.5 h-3.5" />
+        </label>
+        <label class="flex items-center justify-between cursor-pointer" title="Bật để tính Betweenness & Closeness theo đồ thị có hướng; Tắt để tính trên đồ thị vô hướng">
+          <span class="text-slate-300">Betweenness có hướng</span>
+          <input id="toggle-directed" type="checkbox" class="accent-purple-500 w-3.5 h-3.5" />
+        </label>
+      </div>
+    </aside>
+
+    <!-- ========== CENTER: INTERACTIVE SVG CANVAS ========== -->
+    <main id="canvas-container" class="flex-1 relative canvas-grid overflow-hidden min-w-0">
+      <svg id="network-svg" class="w-full h-full block"></svg>
+
+      <!-- Shortest Path Mode Banner -->
+      <div id="path-banner" class="hidden absolute top-3 left-1/2 -translate-x-1/2 bg-amber-500/15 border border-amber-400/50 backdrop-blur-md text-amber-200 px-3.5 py-2 rounded-xl text-xs flex items-center gap-3 shadow-lg z-20">
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span id="path-banner-text">Chế độ Tìm đường đi ngắn nhất: Chọn <strong>Node nguồn</strong>...</span>
+        <button id="btn-exit-path" class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-medium">Đóng</button>
+      </div>
+
+      <!-- Zoom Controls (Bottom Right of Canvas) -->
+      <div class="absolute bottom-4 right-4 flex flex-col gap-1.5 z-20">
+        <button id="btn-zoom-in" title="Phóng to" class="w-8 h-8 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-mono text-sm flex items-center justify-center shadow-md transition">+</button>
+        <button id="btn-zoom-out" title="Thu nhỏ" class="w-8 h-8 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-mono text-sm flex items-center justify-center shadow-md transition">−</button>
+        <button id="btn-zoom-fit" title="Vừa màn hình" class="w-8 h-8 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px] font-semibold flex items-center justify-center shadow-md transition">Fit</button>
+      </div>
+
+      <!-- Mini Hint (Bottom Left of Canvas) -->
+      <div class="absolute bottom-4 left-4 bg-slate-925/85 backdrop-blur border border-slate-800 rounded-lg px-3 py-1.5 text-[11px] text-slate-400 hidden md:flex items-center gap-3 z-10">
+        <span><strong class="text-slate-200">Click Node:</strong> Centrality &amp; Ego</span>
+        <span>•</span>
+        <span><strong class="text-slate-200">Click Cạnh:</strong> Edge Vector 6D</span>
+        <span>•</span>
+        <span><strong class="text-slate-200">Kéo / Cuộn:</strong> Pan &amp; Zoom</span>
+      </div>
+
+      <!-- Floating Tooltip -->
+      <div id="va-tooltip" class="fixed opacity-0 z-50 max-w-xs bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl p-2.5 shadow-2xl text-xs"></div>
+    </main>
+
+    <!-- ========== RIGHT SIDEBAR: VA INSPECTOR & LINKED VIEWS (340px) ========== -->
+    <aside class="w-[340px] min-w-[320px] max-w-[360px] shrink-0 bg-slate-925 border-l border-slate-800 flex flex-col min-h-0 z-20">
+      <!-- Tabs -->
+      <div class="grid grid-cols-3 border-b border-slate-800 bg-slate-950/60 shrink-0 text-[11px] font-semibold">
+        <button data-tab="inspector" class="right-tab py-2.5 px-2 text-sky-400 border-b-2 border-sky-400 transition">Inspector</button>
+        <button data-tab="centrality" class="right-tab py-2.5 px-2 text-slate-400 hover:text-slate-200 border-b-2 border-transparent transition">Centrality</button>
+        <button data-tab="vectors" class="right-tab py-2.5 px-2 text-slate-400 hover:text-slate-200 border-b-2 border-transparent transition">Edge Vectors</button>
+      </div>
+
+      <!-- Tab 1: Inspector (Node / Edge Vector) -->
+      <div id="tab-inspector" class="tab-panel flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <!-- Populated dynamically by JS -->
+      </div>
+
+      <!-- Tab 2: Centrality & 2D Scatter Plot -->
+      <div id="tab-centrality" class="tab-panel hidden flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-200">Scatter Plot 2D (Linked View)</span>
+            <span class="text-[10px] font-mono text-slate-500">Click điểm để zoom</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 mb-2">
+            <div>
+              <label class="text-[10px] text-slate-400 block mb-0.5">Trục X</label>
+              <select id="scatter-x" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-slate-200 outline-none">
+                <option value="degree" selected>Total Degree</option>
+                <option value="inDegree">In-Degree</option>
+                <option value="outDegree">Out-Degree</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-[10px] text-slate-400 block mb-0.5">Trục Y</label>
+              <select id="scatter-y" class="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-slate-200 outline-none">
+                <option value="pagerank" selected>PageRank</option>
+                <option value="betweenness">Betweenness</option>
+                <option value="closeness">Closeness</option>
+              </select>
+            </div>
+          </div>
+          <svg id="scatter-svg" class="w-full h-[195px] block"></svg>
+        </div>
+
+        <!-- Top Ranked Nodes -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-200">Bảng xếp hạng Centrality</span>
+            <span id="ranking-metric-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">PageRank</span>
+          </div>
+          <div id="centrality-ranking-list" class="space-y-1.5"></div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Edge Vectors Table -->
+      <div id="tab-vectors" class="tab-panel hidden flex-1 flex flex-col min-h-0 p-3.5 gap-2.5">
+        <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+          <button data-vfilter="all" class="vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40">Tất cả</button>
+          <button data-vfilter="guides" class="vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200">Hướng dẫn</button>
+          <button data-vfilter="replaces" class="vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200">Thay thế</button>
+          <button data-vfilter="amends" class="vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200">Sửa đổi</button>
+          <button data-vfilter="references" class="vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200">Dẫn chiếu</button>
+        </div>
+        <div class="text-[10px] font-mono text-slate-500 shrink-0">
+          Vector: [g, rep, am, ref, w, Δt] — Click dòng để highlight cạnh
+        </div>
+        <div id="edge-vectors-list" class="flex-1 overflow-y-auto space-y-1.5 pr-0.5"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== MODAL: ADD NODE / EDGE ==================== -->
+  <div id="add-modal" class="hidden fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-925 border border-slate-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+        <h2 class="text-sm font-bold text-slate-100">Thêm Văn bản (Node) hoặc Liên kết (Edge Vector)</h2>
+        <button id="btn-close-modal" class="text-slate-400 hover:text-white text-lg leading-none">&times;</button>
+      </div>
+
+      <div class="grid grid-cols-2 border-b border-slate-800 text-xs font-semibold">
+        <button id="modal-tab-node" class="py-2.5 text-sky-400 border-b-2 border-sky-400">1. Thêm Văn bản mới</button>
+        <button id="modal-tab-edge" class="py-2.5 text-slate-400 border-b-2 border-transparent">2. Thêm Liên kết mới</button>
+      </div>
+
+      <!-- Form Add Node -->
+      <form id="form-add-node" class="p-5 space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-400 mb-1">Mã ID (không dấu)*</label>
+            <input id="new-node-id" required placeholder="VD: CV4831" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-sky-500 font-mono" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Tên ngắn (nhãn)*</label>
+            <input id="new-node-short" required placeholder="VD: CV 4831/CT-CS" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-sky-500" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1">Tên đầy đủ*</label>
+          <input id="new-node-label" required placeholder="VD: Công văn 4831/CT-CS hướng dẫn hóa đơn" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-sky-500" />
+        </div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-slate-400 mb-1">Loại</label>
+            <select id="new-node-type" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 outline-none">
+              <option value="circular">Thông tư / CV</option>
+              <option value="decree">Nghị định</option>
+              <option value="law">Luật / Bộ luật</option>
+              <option value="standard">Chuẩn mực</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Năm ban hành</label>
+            <input id="new-node-year" type="number" value="2026" min="1990" max="2035" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 outline-none font-mono" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Trạng thái</label>
+            <select id="new-node-status" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 outline-none">
+              <option value="active">Đang hiệu lực</option>
+              <option value="replaced">Hết hiệu lực</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1">Lĩnh vực &amp; Mô tả ngắn</label>
+          <input id="new-node-desc" placeholder="VD: Hướng dẫn xử lý hóa đơn điện tử sai sót giai đoạn 2026." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-sky-500" />
+        </div>
+        <div class="pt-2 flex justify-end gap-2">
+          <button type="button" class="btn-cancel-modal px-3 py-1.5 rounded-lg bg-slate-850 hover:bg-slate-800 text-slate-300">Hủy</button>
+          <button type="submit" class="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold">Thêm Văn bản</button>
+        </div>
+      </form>
+
+      <!-- Form Add Edge -->
+      <form id="form-add-edge" class="hidden p-5 space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-400 mb-1">Văn bản nguồn (Source)</label>
+            <select id="new-edge-source" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 outline-none"></select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Văn bản đích (Target)</label>
+            <select id="new-edge-target" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 outline-none"></select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-400 mb-1">Loại quan hệ (Vector)</label>
+            <select id="new-edge-rel" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 outline-none">
+              <option value="guides">Hướng dẫn / Căn cứ</option>
+              <option value="replaces">Thay thế / Bãi bỏ</option>
+              <option value="amends">Sửa đổi / Bổ sung</option>
+              <option value="references">Dẫn chiếu / Phối hợp</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Trọng số hiệu lực w (0.1–1.0)</label>
+            <input id="new-edge-weight" type="number" step="0.05" min="0.1" max="1.0" value="0.85" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none font-mono" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1">Căn cứ điều khoản / Mô tả</label>
+          <input id="new-edge-clause" required placeholder="VD: Dẫn chiếu hướng dẫn chi tiết thi hành..." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 outline-none focus:border-sky-500" />
+        </div>
+        <div class="pt-2 flex justify-end gap-2">
+          <button type="button" class="btn-cancel-modal px-3 py-1.5 rounded-lg bg-slate-850 hover:bg-slate-800 text-slate-300">Hủy</button>
+          <button type="submit" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">Thêm Edge Vector</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-800 border border-slate-600 text-slate-100 px-4 py-2 rounded-xl text-xs font-medium shadow-2xl opacity-0 pointer-events-none transition-opacity duration-200 z-50"></div>
+
+  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <script>
+    // =========================================================================
+    // 1. DATASET: 39 LEGAL DOCUMENTS (NODES) & 58 DIRECTED LINKS (EDGE VECTORS)
+    // =========================================================================
+    const NODE_COLORS = {
+      law: '#3b82f6',
+      decree: '#a855f7',
+      circular: '#10b981',
+      standard: '#f59e0b'
+    };
+
+    const NODE_TYPE_LABELS = {
+      law: 'Luật / Bộ luật',
+      decree: 'Nghị định',
+      circular: 'Thông tư / QĐ',
+      standard: 'Chuẩn mực (VAS/VSA)'
+    };
+
+    const HIERARCHY_LEVEL = {
+      law: 1,
+      decree: 2,
+      circular: 3,
+      standard: 4
+    };
+
+    const EDGE_STYLES = {
+      guides:     { color: '#38bdf8', dash: null,    label: 'Hướng dẫn / Căn cứ' },
+      replaces:   { color: '#f43f5e', dash: '6,4',   label: 'Thay thế / Bãi bỏ' },
+      amends:     { color: '#fb923c', dash: null,    label: 'Sửa đổi / Bổ sung' },
+      references: { color: '#34d399', dash: '2,4',   label: 'Dẫn chiếu / Phối hợp' }
+    };
+
+    const METRIC_LABELS = {
+      pagerank: 'PageRank',
+      betweenness: 'Betweenness',
+      degree: 'Total Degree',
+      inDegree: 'In-Degree',
+      outDegree: 'Out-Degree',
+      closeness: 'Closeness'
+    };
+
+    const rawNodes = [
+      { id: 'LKT2015', label: 'Luật Kế toán 88/2015/QH13', short: 'Luật KT 2015', type: 'law', year: 2015, domain: 'Kế toán', status: 'active', desc: 'Luật khung về chứng từ, sổ sách, BCTC (Điều 11, 16, 19).' },
+      { id: 'LKT2003', label: 'Luật Kế toán 2003', short: 'Luật KT 2003', type: 'law', year: 2003, domain: 'Kế toán', status: 'replaced', desc: 'Luật Kế toán cũ, bị thay thế bởi Luật Kế toán 2015.' },
+      { id: 'LSD2024', label: 'Luật sửa đổi 9 Luật (29/11/2024)', short: 'Luật SĐ 9 Luật 2024', type: 'law', year: 2024, domain: 'Đa ngành', status: 'active', desc: 'Sửa đổi Luật Kế toán, Kiểm toán độc lập, Quản lý thuế, TNCN...' },
+      { id: 'TT99', label: 'Thông tư 99/2025/TT-BTC', short: 'TT 99/2025', type: 'circular', year: 2025, domain: 'Kế toán', status: 'active', desc: 'Chế độ kế toán DN mới (hiệu lực 01/01/2026), thay thế TT 200.' },
+      { id: 'TT200', label: 'Thông tư 200/2014/TT-BTC', short: 'TT 200/2014', type: 'circular', year: 2014, domain: 'Kế toán', status: 'replaced', desc: 'Chế độ kế toán DN cũ (áp dụng đến hết năm TC 2025).' },
+      { id: 'TT53', label: 'Thông tư 53/2016/TT-BTC', short: 'TT 53/2016', type: 'circular', year: 2016, domain: 'Kế toán', status: 'replaced', desc: 'Sửa đổi, bổ sung một số điều của TT 200/2014.' },
+      { id: 'TT75', label: 'Thông tư 75/2015/TT-BTC', short: 'TT 75/2015', type: 'circular', year: 2015, domain: 'Kế toán', status: 'replaced', desc: 'Sửa đổi Điều 128 TT 200/2014.' },
+      { id: 'TT195', label: 'Thông tư 195/2012/TT-BTC', short: 'TT 195/2012', type: 'circular', year: 2012, domain: 'Kế toán', status: 'replaced', desc: 'Kế toán áp dụng cho đơn vị chủ đầu tư (bị thay thế bởi TT 99).' },
+      { id: 'QD15', label: 'Quyết định 15/2006/QĐ-BTC', short: 'QĐ 15/2006', type: 'circular', year: 2006, domain: 'Kế toán', status: 'replaced', desc: 'Chế độ kế toán DN cũ (bị thay thế bởi TT 200).' },
+      { id: 'TT179', label: 'Thông tư 179/2012/TT-BTC', short: 'TT 179/2012', type: 'circular', year: 2012, domain: 'Kế toán', status: 'replaced', desc: 'Quy định cũ về chênh lệch tỷ giá hối đoái.' },
+      { id: 'TT45', label: 'Thông tư 45/2013/TT-BTC', short: 'TT 45/2013', type: 'circular', year: 2013, domain: 'Kế toán', status: 'active', desc: 'Quản lý, sử dụng và trích khấu hao TSCĐ (nguyên giá >= 30tr).' },
+      { id: 'TT48', label: 'Thông tư 48/2019/TT-BTC', short: 'TT 48/2019', type: 'circular', year: 2019, domain: 'Kế toán/Thuế', status: 'active', desc: 'Hướng dẫn trích lập và xử lý các khoản dự phòng (TK 229).' },
+      { id: 'TT24', label: 'Thông tư 24/2022/TT-BTC', short: 'TT 24/2022', type: 'circular', year: 2022, domain: 'Kế toán/Thuế', status: 'active', desc: 'Sửa đổi, bổ sung một số điều của TT 48/2019/TT-BTC.' },
+      { id: 'TT228', label: 'Thông tư 228/2009/TT-BTC', short: 'TT 228/2009', type: 'circular', year: 2009, domain: 'Kế toán/Thuế', status: 'replaced', desc: 'Hướng dẫn trích lập dự phòng cũ (bị thay thế bởi TT 48).' },
+      { id: 'TT89', label: 'Thông tư 89/2013/TT-BTC', short: 'TT 89/2013', type: 'circular', year: 2013, domain: 'Kế toán/Thuế', status: 'replaced', desc: 'Sửa đổi TT 228/2009 (bị thay thế bởi TT 48).' },
+      { id: 'VAS', label: 'Hệ thống Chuẩn mực Kế toán (VAS)', short: 'VAS (21...)', type: 'standard', year: 2003, domain: 'Kế toán', status: 'active', desc: 'Chuẩn mực trình bày BCTC (VAS 21) và ghi nhận kế toán.' },
+      { id: 'VSA', label: 'Hệ thống Chuẩn mực Kiểm toán (VSA)', short: 'VSA (230,265,500)', type: 'standard', year: 2012, domain: 'Kiểm toán', status: 'active', desc: 'Bằng chứng kiểm toán (VSA 500), hồ sơ (230), KSNB (265).' },
+      { id: 'LQLT108', label: 'Luật Quản lý thuế 108/2025', short: 'Luật QLT 108/2025', type: 'law', year: 2025, domain: 'Thuế & HĐ', status: 'active', desc: 'Khung quản lý thuế và hóa đơn điện tử giai đoạn 2025-2026.' },
+      { id: 'ND123', label: 'Nghị định 123/2020/NĐ-CP', short: 'NĐ 123/2020', type: 'decree', year: 2020, domain: 'Thuế & HĐ', status: 'active', desc: 'Quy định về hóa đơn, chứng từ điện tử (XML, mã CQT).' },
+      { id: 'ND70', label: 'Nghị định 70/2025/NĐ-CP', short: 'NĐ 70/2025', type: 'decree', year: 2025, domain: 'Thuế & HĐ', status: 'active', desc: 'Sửa đổi, bổ sung NĐ 123/2020 về hóa đơn điện tử & máy tính tiền.' },
+      { id: 'ND254', label: 'Nghị định 254/2026/NĐ-CP', short: 'NĐ 254/2026', type: 'decree', year: 2026, domain: 'Thuế & HĐ', status: 'active', desc: 'Nghị định mới 2026 hướng dẫn Luật QLT 108/2025 & hóa đơn.' },
+      { id: 'TT91', label: 'Thông tư 91/2026/TT-BTC', short: 'TT 91/2026', type: 'circular', year: 2026, domain: 'Thuế & HĐ', status: 'active', desc: 'Thông tư hướng dẫn NĐ 254/2026 và Luật QLT 108/2025.' },
+      { id: 'ND310', label: 'Nghị định 310/2025/NĐ-CP', short: 'NĐ 310/2025', type: 'decree', year: 2025, domain: 'Thuế & HĐ', status: 'active', desc: 'Xử phạt vi phạm hành chính về thuế và hóa đơn.' },
+      { id: 'LGTGT48', label: 'Luật Thuế GTGT 48/2024/QH15', short: 'Luật GTGT 48/2024', type: 'law', year: 2024, domain: 'Thuế GTGT', status: 'active', desc: 'Quy định thuế GTGT và điều kiện chứng từ thanh toán không dùng tiền mặt.' },
+      { id: 'ND181', label: 'Nghị định 181/2025/NĐ-CP', short: 'NĐ 181/2025', type: 'decree', year: 2025, domain: 'Thuế GTGT', status: 'active', desc: 'Quy định chi tiết thi hành một số điều của Luật Thuế GTGT 48/2024.' },
+      { id: 'ND359', label: 'Nghị định 359/2025/NĐ-CP', short: 'NĐ 359/2025', type: 'decree', year: 2025, domain: 'Thuế GTGT', status: 'active', desc: 'Sửa đổi, bổ sung một số điều của NĐ 181/2025/NĐ-CP.' },
+      { id: 'TT69', label: 'Thông tư 69/2025/TT-BTC', short: 'TT 69/2025', type: 'circular', year: 2025, domain: 'Thuế GTGT', status: 'active', desc: 'Hướng dẫn thi hành Luật Thuế GTGT 48/2024 và NĐ 181/2025.' },
+      { id: 'LTNDN67', label: 'Luật Thuế TNDN 67/2025/QH15', short: 'Luật TNDN 67/2025', type: 'law', year: 2025, domain: 'Thuế TNDN', status: 'active', desc: 'Hiệu lực 01/10/2025; quy định chi phí được trừ và thuế suất theo quy mô.' },
+      { id: 'ND320', label: 'Nghị định 320/2025/NĐ-CP', short: 'NĐ 320/2025', type: 'decree', year: 2025, domain: 'Thuế TNDN', status: 'active', desc: 'Quy định chi tiết Luật Thuế TNDN 67/2025 (thuế suất 17% doanh thu 3-50 tỷ).' },
+      { id: 'TT78', label: 'Thông tư 78/2014/TT-BTC', short: 'TT 78/2014', type: 'circular', year: 2014, domain: 'Thuế TNDN', status: 'replaced', desc: 'Hướng dẫn thuế TNDN giai đoạn trước Luật 67/2025.' },
+      { id: 'TT123', label: 'Thông tư 123/2012/TT-BTC', short: 'TT 123/2012', type: 'circular', year: 2012, domain: 'Thuế TNDN', status: 'replaced', desc: 'Hướng dẫn thuế TNDN cũ (bị thay thế bởi TT 78/2014).' },
+      { id: 'TT103', label: 'Thông tư 103/2014/TT-BTC', short: 'TT 103/2014', type: 'circular', year: 2014, domain: 'Thuế quốc tế', status: 'active', desc: 'Hướng dẫn nghĩa vụ thuế nhà thầu nước ngoài (FCT).' },
+      { id: 'ND132', label: 'Nghị định 132/2020/NĐ-CP', short: 'NĐ 132/2020', type: 'decree', year: 2020, domain: 'Thuế quốc tế', status: 'active', desc: 'Quản lý thuế đối với doanh nghiệp có giao dịch liên kết.' },
+      { id: 'TT111', label: 'Thông tư 111/2013/TT-BTC', short: 'TT 111/2013', type: 'circular', year: 2013, domain: 'Thuế TNCN', status: 'active', desc: 'Hướng dẫn thực hiện Luật Thuế TNCN.' },
+      { id: 'TT92', label: 'Thông tư 92/2015/TT-BTC', short: 'TT 92/2015', type: 'circular', year: 2015, domain: 'Thuế TNCN', status: 'active', desc: 'Sửa đổi, bổ sung TT 111/2013 về thuế TNCN.' },
+      { id: 'BLLD2019', label: 'Bộ luật Lao động 2019', short: 'BLLĐ 2019', type: 'law', year: 2019, domain: 'Lao động/DN', status: 'active', desc: 'Khung pháp lý về hợp đồng lao động, lương thưởng.' },
+      { id: 'LBHXH2024', label: 'Luật BHXH 2024', short: 'Luật BHXH 2024', type: 'law', year: 2024, domain: 'Lao động/DN', status: 'active', desc: 'Bảo hiểm xã hội bắt buộc và chứng từ trích nộp lương.' },
+      { id: 'LDN2020', label: 'Luật Doanh nghiệp 2020', short: 'Luật DN 2020', type: 'law', year: 2020, domain: 'Lao động/DN', status: 'active', desc: 'Quản trị DN, người đại diện theo pháp luật (Điều 12), vốn góp.' },
+      { id: 'LTM2005', label: 'Luật Thương mại 2005', short: 'Luật TM 2005', type: 'law', year: 2005, domain: 'Thương mại', status: 'active', desc: 'Hợp đồng mua bán hàng hóa, giao nhận, chuyển giao rủi ro.' }
+    ];
+
+    const rawEdges = [
+      // Kế toán
+      { source: 'LKT2015', target: 'LKT2003', relType: 'replaces', weight: 1.0, clause: 'Thay thế toàn diện Luật Kế toán 2003' },
+      { source: 'LSD2024', target: 'LKT2015', relType: 'amends', weight: 0.9, clause: 'Sửa đổi, bổ sung một số điều Luật Kế toán 2015 (29/11/2024)' },
+      { source: 'TT99', target: 'LKT2015', relType: 'guides', weight: 1.0, clause: 'Căn cứ ban hành Chế độ kế toán DN' },
+      { source: 'TT99', target: 'LSD2024', relType: 'guides', weight: 0.95, clause: 'Căn cứ Luật sửa đổi 9 Luật 29/11/2024' },
+      { source: 'TT99', target: 'TT200', relType: 'replaces', weight: 1.0, clause: 'Điều 31: Thay thế TT 200/2014 từ 01/01/2026' },
+      { source: 'TT99', target: 'TT53', relType: 'replaces', weight: 0.9, clause: 'Điều 31: Thay thế TT 53/2016' },
+      { source: 'TT99', target: 'TT75', relType: 'replaces', weight: 0.85, clause: 'Điều 31: Thay thế TT 75/2015' },
+      { source: 'TT99', target: 'TT195', relType: 'replaces', weight: 0.85, clause: 'Điều 31: Thay thế TT 195/2012 (chủ đầu tư)' },
+      { source: 'TT99', target: 'TT179', relType: 'replaces', weight: 0.7, clause: 'Cập nhật nguyên tắc tỷ giá TK 413 thay thế TT 179' },
+      { source: 'TT200', target: 'QD15', relType: 'replaces', weight: 1.0, clause: 'Thay thế QĐ 15/2006/QĐ-BTC' },
+      { source: 'TT200', target: 'TT179', relType: 'replaces', weight: 0.8, clause: 'Thay thế hướng dẫn tỷ giá tại TT 179/2012' },
+      { source: 'TT200', target: 'LKT2003', relType: 'guides', weight: 0.85, clause: 'Ban hành trên cơ sở Luật Kế toán 2003' },
+      { source: 'TT53', target: 'TT200', relType: 'amends', weight: 0.9, clause: 'Sửa đổi, bổ sung một số điều TT 200/2014' },
+      { source: 'TT75', target: 'TT200', relType: 'amends', weight: 0.8, clause: 'Sửa đổi, bổ sung Điều 128 TT 200/2014' },
+      { source: 'TT99', target: 'VAS', relType: 'references', weight: 0.9, clause: 'Phù hợp VAS 21 & Chuẩn mực kế toán VN' },
+      { source: 'TT200', target: 'VAS', relType: 'references', weight: 0.85, clause: 'Hướng dẫn áp dụng hệ thống VAS' },
+      { source: 'TT99', target: 'TT48', relType: 'references', weight: 0.8, clause: 'Phối hợp trích lập dự phòng TK 229 (2291-2294)' },
+      { source: 'TT99', target: 'TT45', relType: 'references', weight: 0.8, clause: 'Phối hợp nguyên giá & khấu hao TSCĐ (01-TSCĐ, 06-TSCĐ)' },
+      { source: 'TT99', target: 'LQLT108', relType: 'references', weight: 0.75, clause: 'Khoản 3 Điều 9: Dẫn chiếu luật thuế/hóa đơn chuyên ngành' },
+      { source: 'TT99', target: 'LDN2020', relType: 'references', weight: 0.65, clause: 'Phối hợp quy chế vốn góp, cổ tức TK 332, ĐDPL' },
+      { source: 'TT99', target: 'LTM2005', relType: 'references', weight: 0.6, clause: 'Chứng từ giao nhận & chuyển giao rủi ro mua bán' },
+      { source: 'VSA', target: 'TT99', relType: 'references', weight: 0.85, clause: 'Đánh giá trình bày BCTC & KSNB theo Chế độ kế toán mới' },
+      { source: 'VSA', target: 'VAS', relType: 'references', weight: 0.9, clause: 'Khung lập và trình bày BCTC đối chiếu khi kiểm toán' },
+      { source: 'VSA', target: 'LKT2015', relType: 'references', weight: 0.75, clause: 'Kiểm tra tính hợp pháp chứng từ, sổ sách (VSA 500)' },
+      // Dự phòng & TSCĐ
+      { source: 'TT48', target: 'TT228', relType: 'replaces', weight: 1.0, clause: 'Thay thế TT 228/2009 về trích lập dự phòng' },
+      { source: 'TT48', target: 'TT89', relType: 'replaces', weight: 0.9, clause: 'Thay thế TT 89/2013' },
+      { source: 'TT89', target: 'TT228', relType: 'amends', weight: 0.85, clause: 'Sửa đổi, bổ sung TT 228/2009' },
+      { source: 'TT24', target: 'TT48', relType: 'amends', weight: 0.9, clause: 'Sửa đổi, bổ sung quy định dự phòng TT 48/2019' },
+      { source: 'TT48', target: 'LTNDN67', relType: 'references', weight: 0.75, clause: 'Phối hợp xác định chi phí dự phòng được trừ thuế TNDN' },
+      { source: 'TT45', target: 'LTNDN67', relType: 'references', weight: 0.75, clause: 'Phối hợp chi phí khấu hao TSCĐ được trừ' },
+      // Thuế & Hóa đơn
+      { source: 'LSD2024', target: 'LQLT108', relType: 'references', weight: 0.7, clause: 'Chuyển tiếp quy định quản lý thuế sang Luật 108/2025' },
+      { source: 'ND254', target: 'LQLT108', relType: 'guides', weight: 1.0, clause: 'Hướng dẫn thi hành Luật QLT 108/2025 & hóa đơn' },
+      { source: 'TT91', target: 'ND254', relType: 'guides', weight: 0.95, clause: 'Hướng dẫn chi tiết NĐ 254/2026/NĐ-CP' },
+      { source: 'TT91', target: 'LQLT108', relType: 'guides', weight: 0.85, clause: 'Hướng dẫn Luật Quản lý thuế 108/2025' },
+      { source: 'ND70', target: 'ND123', relType: 'amends', weight: 1.0, clause: 'Sửa đổi, bổ sung NĐ 123/2020 về hóa đơn điện tử' },
+      { source: 'ND254', target: 'ND123', relType: 'references', weight: 0.8, clause: 'Kế thừa/cập nhật cơ chế hóa đơn điện tử' },
+      { source: 'ND310', target: 'LQLT108', relType: 'guides', weight: 0.85, clause: 'Quy định xử phạt VPHC trong quản lý thuế & hóa đơn' },
+      { source: 'ND310', target: 'ND123', relType: 'references', weight: 0.75, clause: 'Chế tài xử phạt sai sót lập, xuất hóa đơn điện tử' },
+      // Thuế GTGT
+      { source: 'ND181', target: 'LGTGT48', relType: 'guides', weight: 1.0, clause: 'Quy định chi tiết thi hành Luật Thuế GTGT 48/2024' },
+      { source: 'ND359', target: 'ND181', relType: 'amends', weight: 0.95, clause: 'Sửa đổi, bổ sung một số điều NĐ 181/2025' },
+      { source: 'TT69', target: 'LGTGT48', relType: 'guides', weight: 0.95, clause: 'Hướng dẫn Luật Thuế GTGT 48/2024' },
+      { source: 'TT69', target: 'ND181', relType: 'guides', weight: 0.9, clause: 'Hướng dẫn chi tiết NĐ 181/2025/NĐ-CP' },
+      { source: 'ND181', target: 'ND123', relType: 'references', weight: 0.7, clause: 'Đối chiếu hóa đơn điện tử & chứng từ thanh toán không dùng tiền mặt' },
+      { source: 'TT99', target: 'LGTGT48', relType: 'references', weight: 0.7, clause: 'Phối hợp chứng từ thanh toán & hạch toán thuế GTGT' },
+      // Thuế TNDN & Quốc tế
+      { source: 'ND320', target: 'LTNDN67', relType: 'guides', weight: 1.0, clause: 'Hướng dẫn Luật Thuế TNDN 67/2025 (thuế suất 17%...)' },
+      { source: 'LTNDN67', target: 'TT78', relType: 'replaces', weight: 0.9, clause: 'Thay đổi khung pháp lý vượt qua hướng dẫn cũ TT 78/2014' },
+      { source: 'TT78', target: 'TT123', relType: 'replaces', weight: 1.0, clause: 'Thay thế TT 123/2012/TT-BTC' },
+      { source: 'ND132', target: 'LQLT108', relType: 'guides', weight: 0.8, clause: 'Quản lý thuế giao dịch liên kết' },
+      { source: 'ND132', target: 'LTNDN67', relType: 'references', weight: 0.85, clause: 'Khống chế chi phí lãi vay & dịch vụ công ty mẹ' },
+      { source: 'TT103', target: 'LTNDN67', relType: 'references', weight: 0.8, clause: 'Thuế TNDN nhà thầu nước ngoài (FCT)' },
+      { source: 'TT103', target: 'LGTGT48', relType: 'references', weight: 0.8, clause: 'Thuế GTGT nhà thầu nước ngoài (FCT)' },
+      { source: 'ND132', target: 'TT103', relType: 'references', weight: 0.7, clause: 'Phối hợp rà soát phí dịch vụ & vay công ty mẹ nước ngoài' },
+      // Thuế TNCN & Lao động
+      { source: 'TT92', target: 'TT111', relType: 'amends', weight: 0.95, clause: 'Sửa đổi, bổ sung TT 111/2013 về thuế TNCN' },
+      { source: 'LSD2024', target: 'TT111', relType: 'references', weight: 0.65, clause: 'Cập nhật sửa đổi liên quan Luật Thuế TNCN' },
+      { source: 'TT111', target: 'BLLD2019', relType: 'references', weight: 0.75, clause: 'Phối hợp hợp đồng lao động, công tác phí, phúc lợi' },
+      { source: 'LBHXH2024', target: 'BLLD2019', relType: 'references', weight: 0.85, clause: 'Phối hợp căn cứ đóng BHXH bắt buộc theo tiền lương' },
+      { source: 'TT99', target: 'BLLD2019', relType: 'references', weight: 0.65, clause: 'Phụ lục I nhóm LĐTL (01-LĐTL đến 08-LĐTL)' },
+      { source: 'TT99', target: 'LBHXH2024', relType: 'references', weight: 0.6, clause: 'Hạch toán & trích nộp các khoản trích theo lương' }
+    ];
+
+    // Assign stable IDs to edges
+    rawEdges.forEach((e, idx) => { e.id = `e_${idx}`; });
+
+    // =========================================================================
+    // 2. APPLICATION STATE
+    // =========================================================================
+    const state = {
+      centralityMetric: 'pagerank',
+      layout: 'force', // 'force' | 'hierarchy' | 'radial'
+      nodeTypes: new Set(['law', 'decree', 'circular', 'standard']),
+      edgeTypes: new Set(['guides', 'replaces', 'amends', 'references']),
+      statuses: new Set(['active', 'replaced']),
+      showParticles: true,
+      showLabels: true,
+      directedCentrality: false,
+      selectedNodeId: 'TT99',
+      selectedEdgeId: null,
+      vectorTableFilter: 'all',
+      pathMode: false,
+      pathStartId: null,
+      pathResult: null, // { nodes: Set, edges: Set, sequence: [] }
+      activeNodes: [],
+      activeEdges: [],
+      metrics: new Map(), // id -> { degree, inDegree, outDegree, degreeNorm, inNorm, outNorm, betweenness, closeness, pagerank }
+      edgeVectors: new Map(), // edgeId -> { vec: [6], dt, dHier }
+      simulation: null
+    };
+
+    // =========================================================================
+    // 3. GRAPH ANALYTICS ALGORITHMS (LIVE RECALCULATION)
+    // =========================================================================
+    function computeEdgeVectors(nodes, edges) {
+      const nodeMap = new Map(nodes.map(n => [n.id, n]));
+      const vectors = new Map();
+      const maxSpan = 25; // Normalize Δt over 25-year window
+
+      edges.forEach(e => {
+        const sId = typeof e.source === 'object' ? e.source.id : e.source;
+        const tId = typeof e.target === 'object' ? e.target.id : e.target;
+        const sNode = nodeMap.get(sId);
+        const tNode = nodeMap.get(tId);
+        const dt = (sNode && tNode) ? (sNode.year - tNode.year) : 0;
+        const dtNorm = Math.max(-1, Math.min(1, +(dt / maxSpan).toFixed(2)));
+        const dHier = (sNode && tNode) ? (HIERARCHY_LEVEL[sNode.type] - HIERARCHY_LEVEL[tNode.type]) : 0;
+
+        const vec = [
+          e.relType === 'guides' ? 1 : 0,
+          e.relType === 'replaces' ? 1 : 0,
+          e.relType === 'amends' ? 1 : 0,
+          e.relType === 'references' ? 1 : 0,
+          +e.weight.toFixed(2),
+          dtNorm
+        ];
+
+        vectors.set(e.id, { vec, dt, dHier, sId, tId });
+      });
+      return vectors;
+    }
+
+    function cosineSimilarity(v1, v2) {
+      let dot = 0, m1 = 0, m2 = 0;
+      for (let i = 0; i < v1.length; i++) {
+        dot += v1[i] * v2[i];
+        m1 += v1[i] * v1[i];
+        m2 += v2[i] * v2[i];
+      }
+      if (m1 === 0 || m2 === 0) return 0;
+      return dot / (Math.sqrt(m1) * Math.sqrt(m2));
+    }
+
+    function computeCentralities(nodes, edges, directed = false) {
+      const N = nodes.length;
+      const metrics = new Map();
+      if (N === 0) return metrics;
+
+      const ids = nodes.map(n => n.id);
+      const outAdj = new Map(ids.map(id => [id, []]));
+      const inAdj = new Map(ids.map(id => [id, []]));
+      const undirAdj = new Map(ids.map(id => [id, new Set()]));
+
+      edges.forEach(e => {
+        const u = typeof e.source === 'object' ? e.source.id : e.source;
+        const v = typeof e.target === 'object' ? e.target.id : e.target;
+        if (outAdj.has(u) && inAdj.has(v)) {
+          outAdj.get(u).push(v);
+          inAdj.get(v).push(u);
+          undirAdj.get(u).add(v);
+          undirAdj.get(v).add(u);
+        }
+      });
+
+      // 1. Degree, In-Degree, Out-Degree
+      const denom = Math.max(1, N - 1);
+      ids.forEach(id => {
+        const inD = inAdj.get(id).length;
+        const outD = outAdj.get(id).length;
+        const totD = inD + outD;
+        metrics.set(id, {
+          degree: totD,
+          inDegree: inD,
+          outDegree: outD,
+          degreeNorm: totD / (2 * denom),
+          inNorm: inD / denom,
+          outNorm: outD / denom,
+          betweenness: 0,
+          closeness: 0,
+          pagerank: 1 / N
+        });
+      });
+
+      // 2. Brandes Betweenness Centrality & 3. Harmonic Closeness Centrality
+      const getNeighbors = (u) => directed ? outAdj.get(u) : Array.from(undirAdj.get(u));
+      const CB = new Map(ids.map(id => [id, 0]));
+
+      ids.forEach(s => {
+        const S = [];
+        const P = new Map(ids.map(id => [id, []]));
+        const sigma = new Map(ids.map(id => [id, 0]));
+        const dist = new Map(ids.map(id => [id, -1]));
+
+        sigma.set(s, 1);
+        dist.set(s, 0);
+        const Q = [s];
+
+        while (Q.length > 0) {
+          const v = Q.shift();
+          S.push(v);
+          const dV = dist.get(v);
+          for (const w of getNeighbors(v)) {
+            if (dist.get(w) < 0) {
+              Q.push(w);
+              dist.set(w, dV + 1);
+            }
+            if (dist.get(w) === dV + 1) {
+              sigma.set(w, sigma.get(w) + sigma.get(v));
+              P.get(w).push(v);
+            }
+          }
+        }
+
+        // Harmonic Closeness for s
+        let harmSum = 0;
+        ids.forEach(t => {
+          if (t !== s && dist.get(t) > 0) {
+            harmSum += 1 / dist.get(t);
+          }
+        });
+        metrics.get(s).closeness = harmSum / denom;
+
+        // Brandes back-propagation
+        const delta = new Map(ids.map(id => [id, 0]));
+        while (S.length > 0) {
+          const w = S.pop();
+          for (const v of P.get(w)) {
+            const c = (sigma.get(v) / sigma.get(w)) * (1 + delta.get(w));
+            delta.set(v, delta.get(v) + c);
+          }
+          if (w !== s) {
+            CB.set(w, CB.get(w) + delta.get(w));
+          }
+        }
+      });
+
+      const normB = N > 2 ? (directed ? (N - 1) * (N - 2) : (N - 1) * (N - 2)) : 1;
+      ids.forEach(id => {
+        // Note: For undirected Brandes, each pair is counted twice, so divide by 2*(N-1)*(N-2)/2 = (N-1)*(N-2)
+        metrics.get(id).betweenness = CB.get(id) / normB;
+      });
+
+      // 4. PageRank (Power Iteration, d = 0.85, 40 iterations)
+      const d = 0.85;
+      let pr = new Map(ids.map(id => [id, 1 / N]));
+      for (let iter = 0; iter < 40; iter++) {
+        const nextPr = new Map(ids.map(id => [id, (1 - d) / N]));
+        let danglingSum = 0;
+        ids.forEach(u => {
+          const outs = outAdj.get(u);
+          if (outs.length === 0) {
+            danglingSum += pr.get(u);
+          } else {
+            const share = (d * pr.get(u)) / outs.length;
+            outs.forEach(v => nextPr.set(v, nextPr.get(v) + share));
+          }
+        });
+        const danglingShare = (d * danglingSum) / N;
+        ids.forEach(id => nextPr.set(id, nextPr.get(id) + danglingShare));
+        pr = nextPr;
+      }
+      ids.forEach(id => { metrics.get(id).pagerank = pr.get(id); });
+
+      return metrics;
+    }
+
+    function findShortestPath(startId, endId, nodes, edges) {
+      // Undirected BFS to find the shortest chain connecting two legal documents
+      const adj = new Map(nodes.map(n => [n.id, []]));
+      edges.forEach(e => {
+        const u = typeof e.source === 'object' ? e.source.id : e.source;
+        const v = typeof e.target === 'object' ? e.target.id : e.target;
+        if (adj.has(u) && adj.has(v)) {
+          adj.get(u).push({ next: v, edgeId: e.id });
+          adj.get(v).push({ next: u, edgeId: e.id });
+        }
+      });
+
+      const visited = new Set([startId]);
+      const parent = new Map();
+      const Q = [startId];
+
+      while (Q.length > 0) {
+        const cur = Q.shift();
+        if (cur === endId) break;
+        for (const item of (adj.get(cur) || [])) {
+          if (!visited.has(item.next)) {
+            visited.add(item.next);
+            parent.set(item.next, { prev: cur, edgeId: item.edgeId });
+            Q.push(item.next);
+          }
+        }
+      }
+
+      if (!visited.has(endId)) return null;
+
+      const pathNodes = new Set([endId]);
+      const pathEdges = new Set();
+      const sequence = [endId];
+      let curr = endId;
+      while (curr !== startId) {
+        const p = parent.get(curr);
+        pathEdges.add(p.edgeId);
+        pathNodes.add(p.prev);
+        sequence.unshift(p.prev);
+        curr = p.prev;
+      }
+      return { nodes: pathNodes, edges: pathEdges, sequence };
+    }
+
+    // =========================================================================
+    // 4. D3 SVG CANVAS SETUP
+    // =========================================================================
+    const svg = d3.select('#network-svg');
+    const container = document.getElementById('canvas-container');
+    let width = container.clientWidth || 800;
+    let height = container.clientHeight || 600;
+
+    // Defs: Arrowheads for each edge type + highlight yellow
+    const defs = svg.append('defs');
+    const markerConfigs = [
+      { id: 'arrow-guides', color: '#38bdf8' },
+      { id: 'arrow-replaces', color: '#f43f5e' },
+      { id: 'arrow-amends', color: '#fb923c' },
+      { id: 'arrow-references', color: '#34d399' },
+      { id: 'arrow-path', color: '#facc15' }
+    ];
+    markerConfigs.forEach(m => {
+      defs.append('marker')
+        .attr('id', m.id)
+        .attr('viewBox', '0 -4 8 8')
+        .attr('refX', 8)
+        .attr('refY', 0)
+        .attr('markerWidth', 6)
+        .attr('markerHeight', 6)
+        .attr('orient', 'auto')
+        .append('path')
+        .attr('d', 'M0,-3.5L8,0L0,3.5Z')
+        .attr('fill', m.color);
+    });
+
+    const zoomLayer = svg.append('g').attr('class', 'zoom-layer');
+    const guideLayer = zoomLayer.append('g').attr('class', 'guide-layer');
+    const edgeLayer = zoomLayer.append('g').attr('class', 'edge-layer');
+    const particleLayer = zoomLayer.append('g').attr('class', 'particle-layer');
+    const nodeLayer = zoomLayer.append('g').attr('class', 'node-layer');
+    const labelLayer = zoomLayer.append('g').attr('class', 'label-layer');
+
+    const zoomBehavior = d3.zoom()
+      .scaleExtent([0.25, 3.5])
+      .on('zoom', (event) => {
+        zoomLayer.attr('transform', event.transform);
+      });
+
+    svg.call(zoomBehavior);
+
+    // Click empty space to clear selection highlight (keep inspector)
+    svg.on('click', (event) => {
+      if (event.target === svg.node()) {
+        if (state.pathMode) return;
+        clearHoverDimming();
+      }
+    });
+
+    // Helper: Node radius based on selected centrality
+    function getNodeRadius(nodeId) {
+      const m = state.metrics.get(nodeId);
+      if (!m) return 10;
+      const metric = state.centralityMetric;
+      const vals = Array.from(state.metrics.values()).map(x => x[metric]);
+      const maxVal = Math.max(...vals, 0.0001);
+      const ratio = m[metric] / maxVal;
+      return 8 + ratio * 18;
+    }
+
+    // =========================================================================
+    // 5. FILTERING & RENDERING PIPELINE
+    // =========================================================================
+    function updateCounts() {
+      const nodeCounts = { law: 0, decree: 0, circular: 0, standard: 0 };
+      rawNodes.forEach(n => { if (nodeCounts[n.type] !== undefined) nodeCounts[n.type]++; });
+      Object.entries(nodeCounts).forEach(([k, v]) => {
+        const el = document.getElementById(`cnt-${k}`);
+        if (el) el.textContent = v;
+      });
+
+      const edgeCounts = { guides: 0, replaces: 0, amends: 0, references: 0 };
+      rawEdges.forEach(e => { if (edgeCounts[e.relType] !== undefined) edgeCounts[e.relType]++; });
+      Object.entries(edgeCounts).forEach(([k, v]) => {
+        const el = document.getElementById(`cnt-${k}`);
+        if (el) el.textContent = v;
+      });
+    }
+
+    function rebuildGraph() {
+      // 1. Filter nodes & edges
+      const prevPos = new Map(state.activeNodes.map(n => [n.id, { x: n.x, y: n.y }]));
+
+      const filteredNodes = rawNodes
+        .filter(n => state.nodeTypes.has(n.type) && state.statuses.has(n.status))
+        .map(n => {
+          const old = prevPos.get(n.id);
+          return { ...n, x: old ? old.x : width / 2 + (Math.random() - 0.5) * 180, y: old ? old.y : height / 2 + (Math.random() - 0.5) * 180 };
+        });
+
+      const activeNodeIds = new Set(filteredNodes.map(n => n.id));
+      const filteredEdges = rawEdges
+        .filter(e => {
+          const s = typeof e.source === 'object' ? e.source.id : e.source;
+          const t = typeof e.target === 'object' ? e.target.id : e.target;
+          return state.edgeTypes.has(e.relType) && activeNodeIds.has(s) && activeNodeIds.has(t);
+        })
+        .map(e => ({
+          ...e,
+          source: typeof e.source === 'object' ? e.source.id : e.source,
+          target: typeof e.target === 'object' ? e.target.id : e.target
+        }));
+
+      state.activeNodes = filteredNodes;
+      state.activeEdges = filteredEdges;
+
+      // 2. Recompute Centralities & Edge Vectors
+      state.metrics = computeCentralities(filteredNodes, filteredEdges, state.directedCentrality);
+      state.edgeVectors = computeEdgeVectors(filteredNodes, filteredEdges);
+
+      // 3. Update KPIs
+      const N = filteredNodes.length;
+      const E = filteredEdges.length;
+      const density = N > 1 ? (E / (N * (N - 1))).toFixed(3) : '0.000';
+      document.getElementById('kpi-nodes').textContent = N;
+      document.getElementById('kpi-edges').textContent = E;
+      document.getElementById('kpi-density').textContent = density;
+
+      let topHub = '—';
+      let maxScore = -1;
+      filteredNodes.forEach(n => {
+        const sc = state.metrics.get(n.id)?.[state.centralityMetric] ?? 0;
+        if (sc > maxScore) { maxScore = sc; topHub = n.short; }
+      });
+      document.getElementById('kpi-hub').textContent = topHub;
+
+      // 4. Render SVG Network
+      renderNetwork();
+
+      // 5. Render Linked Views
+      renderInspector();
+      renderCentralityTab();
+      renderEdgeVectorsTable();
+    }
+
+    function renderNetwork() {
+      if (state.simulation) state.simulation.stop();
+
+      width = container.clientWidth || 800;
+      height = container.clientHeight || 600;
+
+      // Clear guide layer
+      guideLayer.selectAll('*').remove();
+
+      // Draw layout guides for Hierarchy or Radial
+      if (state.layout === 'hierarchy') {
+        const tiers = [
+          { y: height * 0.16, label: 'TẦNG 1: LUẬT / BỘ LUẬT', color: '#3b82f6' },
+          { y: height * 0.40, label: 'TẦNG 2: NGHỊ ĐỊNH', color: '#a855f7' },
+          { y: height * 0.65, label: 'TẦNG 3: THÔNG TƯ / QUYẾT ĐỊNH', color: '#10b981' },
+          { y: height * 0.86, label: 'TẦNG 4: CHUẨN MỰC (VAS / VSA)', color: '#f59e0b' }
+        ];
+        tiers.forEach(t => {
+          guideLayer.append('line')
+            .attr('x1', -width * 0.5).attr('x2', width * 1.5)
+            .attr('y1', t.y).attr('y2', t.y)
+            .attr('stroke', t.color).attr('stroke-opacity', 0.18)
+            .attr('stroke-dasharray', '4,6');
+          guideLayer.append('text')
+            .attr('x', 24).attr('y', t.y - 8)
+            .attr('fill', t.color).attr('fill-opacity', 0.55)
+            .attr('font-size', '10px').attr('font-weight', '700')
+            .attr('font-family', 'JetBrains Mono, monospace')
+            .text(t.label);
+        });
+      } else if (state.layout === 'radial') {
+        [0.14, 0.28, 0.42].forEach(rFrac => {
+          guideLayer.append('circle')
+            .attr('cx', width / 2).attr('cy', height / 2)
+            .attr('r', Math.min(width, height) * rFrac)
+            .attr('fill', 'none')
+            .attr('stroke', '#38bdf8').attr('stroke-opacity', 0.12)
+            .attr('stroke-dasharray', '3,5');
+        });
+      }
+
+      // Edges
+      const edgeGroups = edgeLayer.selectAll('g.edge-group')
+        .data(state.activeEdges, d => d.id)
+        .join(enter => {
+          const g = enter.append('g').attr('class', 'edge-group');
+          g.append('path').attr('class', 'edge-visible');
+          g.append('path').attr('class', 'edge-hit');
+          return g;
+        });
+
+      edgeGroups.select('path.edge-visible')
+        .attr('stroke', d => EDGE_STYLES[d.relType].color)
+        .attr('stroke-width', d => 1 + d.weight * 2.2)
+        .attr('stroke-dasharray', d => EDGE_STYLES[d.relType].dash)
+        .attr('stroke-opacity', 0.65)
+        .attr('marker-end', d => `url(#arrow-${d.relType})`);
+
+      edgeGroups.select('path.edge-hit')
+        .on('mouseenter', (event, d) => handleEdgeHover(event, d))
+        .on('mousemove', (event) => moveTooltip(event))
+        .on('mouseleave', () => { hideTooltip(); if (!state.selectedEdgeId && !state.pathResult) clearHoverDimming(); })
+        .on('click', (event, d) => {
+          event.stopPropagation();
+          selectEdge(d.id);
+        });
+
+      // Nodes
+      const nodeCircles = nodeLayer.selectAll('circle.node-circle')
+        .data(state.activeNodes, d => d.id)
+        .join('circle')
+        .attr('class', 'node-circle')
+        .attr('r', d => getNodeRadius(d.id))
+        .attr('fill', d => NODE_COLORS[d.type])
+        .attr('fill-opacity', d => d.status === 'replaced' ? 0.45 : 0.9)
+        .attr('stroke', d => d.status === 'replaced' ? '#94a3b8' : '#0f172a')
+        .attr('stroke-width', d => d.status === 'replaced' ? 1.8 : 2)
+        .attr('stroke-dasharray', d => d.status === 'replaced' ? '3,2' : null)
+        .on('mouseenter', (event, d) => handleNodeHover(event, d))
+        .on('mousemove', (event) => moveTooltip(event))
+        .on('mouseleave', () => { hideTooltip(); if (!state.pathResult) applyCurrentSelectionStyles(); })
+        .on('click', (event, d) => {
+          event.stopPropagation();
+          handleNodeClick(d);
+        })
+        .call(d3.drag()
+          .on('start', dragStarted)
+          .on('drag', dragged)
+          .on('end', dragEnded)
+        );
+
+      // Labels
+      const nodeLabels = labelLayer.selectAll('text.node-label')
+        .data(state.activeNodes, d => d.id)
+        .join('text')
+        .attr('class', 'node-label')
+        .attr('text-anchor', 'middle')
+        .attr('font-size', d => getNodeRadius(d.id) > 16 ? '11px' : '9.5px')
+        .attr('font-weight', d => getNodeRadius(d.id) > 16 ? '600' : '500')
+        .attr('fill', d => d.status === 'replaced' ? '#94a3b8' : '#f1f5f9')
+        .style('display', state.showLabels ? 'block' : 'none')
+        .text(d => d.short);
+
+      // Particles
+      particleLayer.selectAll('*').remove();
+      if (state.showParticles) {
+        particleLayer.selectAll('circle.flow-particle')
+          .data(state.activeEdges, d => d.id)
+          .join('circle')
+          .attr('class', 'flow-particle')
+          .attr('r', 2.2)
+          .attr('fill', d => EDGE_STYLES[d.relType].color)
+          .attr('opacity', 0.85)
+          .style('pointer-events', 'none');
+      }
+
+      // Setup Simulation based on Layout
+      const sim = d3.forceSimulation(state.activeNodes)
+        .force('link', d3.forceLink(state.activeEdges).id(d => d.id).distance(state.layout === 'force' ? 105 : 85).strength(state.layout === 'force' ? 0.55 : 0.15))
+        .force('charge', d3.forceManyBody().strength(state.layout === 'force' ? -360 : -140))
+        .force('collide', d3.forceCollide().radius(d => getNodeRadius(d.id) + 16));
+
+      if (state.layout === 'force') {
+        sim.force('center', d3.forceCenter(width / 2, height / 2))
+           .force('x', d3.forceX(width / 2).strength(0.05))
+           .force('y', d3.forceY(height / 2).strength(0.05));
+      } else if (state.layout === 'hierarchy') {
+        const tierY = { law: height * 0.16, decree: height * 0.40, circular: height * 0.65, standard: height * 0.86 };
+        // Spread horizontally by year
+        const minYear = 2003, maxYear = 2026;
+        sim.force('y', d3.forceY(d => tierY[d.type]).strength(0.85))
+           .force('x', d3.forceX(d => {
+             const norm = (d.year - minYear) / (maxYear - minYear);
+             return width * 0.12 + norm * width * 0.76;
+           }).strength(0.35));
+      } else if (state.layout === 'radial') {
+        const vals = Array.from(state.metrics.values()).map(x => x[state.centralityMetric]);
+        const maxVal = Math.max(...vals, 0.0001);
+        const maxR = Math.min(width, height) * 0.42;
+        sim.force('r', d3.forceRadial(d => {
+          const val = state.metrics.get(d.id)?.[state.centralityMetric] ?? 0;
+          return (1 - (val / maxVal)) * maxR + 10;
+        }, width / 2, height / 2).strength(0.85));
+      }
+
+      sim.on('tick', () => {
+        edgeGroups.selectAll('path').attr('d', d => computeCurvedEdgePath(d));
+        nodeCircles.attr('cx', d => d.x).attr('cy', d => d.y);
+        nodeLabels.attr('x', d => d.x).attr('y', d => d.y + getNodeRadius(d.id) + 12);
+      });
+
+      state.simulation = sim;
+      applyCurrentSelectionStyles();
+    }
+
+    // Compute gently curved path stopping cleanly at target node boundary
+    function computeCurvedEdgePath(d) {
+      const sx = d.source.x, sy = d.source.y;
+      const tx = d.target.x, ty = d.target.y;
+      const dx = tx - sx, dy = ty - sy;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      const rTarget = getNodeRadius(d.target.id) + 5;
+      const rSource = getNodeRadius(d.source.id) + 2;
+
+      const ratioEnd = Math.max(0, (dist - rTarget) / dist);
+      const ratioStart = Math.min(1, rSource / dist);
+
+      const x1 = sx + dx * ratioStart;
+      const y1 = sy + dy * ratioStart;
+      const x2 = sx + dx * ratioEnd;
+      const y2 = sy + dy * ratioEnd;
+
+      // Subtle curve offset
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      const curve = Math.min(24, dist * 0.12);
+      const cx = mx - (dy / dist) * curve;
+      const cy = my + (dx / dist) * curve;
+
+      return `M${x1},${y1} Q${cx},${cy} ${x2},${y2}`;
+    }
+
+    // Flow Particles Animation Loop
+    let particlePhase = 0;
+    function animateParticles() {
+      particlePhase = (particlePhase + 0.0065) % 1;
+      if (state.showParticles && state.activeEdges.length > 0) {
+        particleLayer.selectAll('circle.flow-particle').each(function(d, i) {
+          if (!d.source || !d.target || d.source.x == null) return;
+          const t = (particlePhase + (i * 0.17)) % 1;
+          const sx = d.source.x, sy = d.source.y;
+          const tx = d.target.x, ty = d.target.y;
+          const dx = tx - sx, dy = ty - sy;
+          const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+          const mx = (sx + tx) / 2, my = (sy + ty) / 2;
+          const curve = Math.min(24, dist * 0.12);
+          const cx = mx - (dy / dist) * curve;
+          const cy = my + (dx / dist) * curve;
+
+          // Quadratic Bezier point at t
+          const inv = 1 - t;
+          const px = inv * inv * sx + 2 * inv * t * cx + t * t * tx;
+          const py = inv * inv * sy + 2 * inv * t * cy + t * t * ty;
+
+          d3.select(this).attr('cx', px).attr('cy', py);
+        });
+      }
+      requestAnimationFrame(animateParticles);
+    }
+    requestAnimationFrame(animateParticles);
+
+    // Drag handlers
+    function dragStarted(event, d) {
+      if (!event.active && state.simulation) state.simulation.alphaTarget(0.25).restart();
+      d.fx = d.x;
+      d.fy = d.y;
+    }
+    function dragged(event, d) {
+      d.fx = event.x;
+      d.fy = event.y;
+    }
+    function dragEnded(event, d) {
+      if (!event.active && state.simulation) state.simulation.alphaTarget(0);
+      d.fx = null;
+      d.fy = null;
+    }
+
+    // =========================================================================
+    // 6. INTERACTIONS: HOVER, EGO NETWORK, SELECTION, SHORTEST PATH
+    // =========================================================================
+    const tooltip = document.getElementById('va-tooltip');
+
+    function showTooltip(event, html) {
+      tooltip.innerHTML = html;
+      tooltip.style.opacity = '1';
+      moveTooltip(event);
+    }
+    function moveTooltip(event) {
+      const pad = 14;
+      let left = event.clientX + pad;
+      let top = event.clientY + pad;
+      if (left + 260 > window.innerWidth) left = event.clientX - 270;
+      if (top + 140 > window.innerHeight) top = event.clientY - 130;
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${top}px`;
+    }
+    function hideTooltip() {
+      tooltip.style.opacity = '0';
+    }
+
+    function handleNodeHover(event, d) {
+      const m = state.metrics.get(d.id);
+      const html = `
+        <div class="font-bold text-slate-100">${d.short} <span class="text-[10px] font-mono text-slate-400">(${d.year})</span></div>
+        <div class="text-[11px] text-slate-300 mt-0.5">${d.label}</div>
+        <div class="grid grid-cols-3 gap-1.5 mt-2 pt-1.5 border-t border-slate-800 font-mono text-[10px]">
+          <div><span class="text-slate-500">Deg:</span> <span class="text-sky-400">${m.degree}</span></div>
+          <div><span class="text-slate-500">PR:</span> <span class="text-emerald-400">${m.pagerank.toFixed(3)}</span></div>
+          <div><span class="text-slate-500">Btw:</span> <span class="text-purple-400">${m.betweenness.toFixed(3)}</span></div>
+        </div>
+      `;
+      showTooltip(event, html);
+
+      if (state.pathResult) return;
+      // 1-hop Ego Network Highlight
+      const neighbors = new Set([d.id]);
+      const connectedEdges = new Set();
+      state.activeEdges.forEach(e => {
+        if (e.source.id === d.id || e.target.id === d.id) {
+          connectedEdges.add(e.id);
+          neighbors.add(e.source.id);
+          neighbors.add(e.target.id);
+        }
+      });
+
+      nodeLayer.selectAll('circle.node-circle').classed('dimmed', n => !neighbors.has(n.id));
+      labelLayer.selectAll('text.node-label').classed('dimmed', n => !neighbors.has(n.id));
+      edgeLayer.selectAll('path.edge-visible')
+        .classed('dimmed', e => !connectedEdges.has(e.id))
+        .classed('edge-highlighted', e => connectedEdges.has(e.id));
+      particleLayer.selectAll('circle.flow-particle').classed('dimmed', e => !connectedEdges.has(e.id));
+    }
+
+    function handleEdgeHover(event, d) {
+      const ev = state.edgeVectors.get(d.id);
+      const st = EDGE_STYLES[d.relType];
+      const html = `
+        <div class="font-semibold text-slate-100">${d.source.short} → ${d.target.short}</div>
+        <div class="text-[11px] mt-0.5" style="color:${st.color}">${st.label} (w = ${d.weight.toFixed(2)})</div>
+        <div class="font-mono text-[10px] text-slate-300 mt-1 bg-slate-950 px-1.5 py-1 rounded">
+          e⃗ = [${ev.vec.join(', ')}]
+        </div>
+        <div class="text-[10px] text-slate-400 mt-1">${d.clause}</div>
+      `;
+      showTooltip(event, html);
+    }
+
+    function clearHoverDimming() {
+      nodeLayer.selectAll('circle.node-circle').classed('dimmed', false).classed('path-highlight-node', false);
+      labelLayer.selectAll('text.node-label').classed('dimmed', false);
+      edgeLayer.selectAll('path.edge-visible').classed('dimmed', false).classed('edge-highlighted', false).classed('path-highlight-edge', false);
+      particleLayer.selectAll('circle.flow-particle').classed('dimmed', false);
+    }
+
+    function applyCurrentSelectionStyles() {
+      clearHoverDimming();
+      nodeLayer.selectAll('circle.node-circle')
+        .classed('node-selected', d => d.id === state.selectedNodeId);
+
+      if (state.pathResult) {
+        const { nodes, edges } = state.pathResult;
+        nodeLayer.selectAll('circle.node-circle')
+          .classed('dimmed', d => !nodes.has(d.id))
+          .classed('path-highlight-node', d => nodes.has(d.id));
+        labelLayer.selectAll('text.node-label')
+          .classed('dimmed', d => !nodes.has(d.id));
+        edgeLayer.selectAll('path.edge-visible')
+          .classed('dimmed', d => !edges.has(d.id))
+          .classed('path-highlight-edge', d => edges.has(d.id));
+        particleLayer.selectAll('circle.flow-particle')
+          .classed('dimmed', d => !edges.has(d.id));
+        return;
+      }
+
+      if (state.selectedEdgeId) {
+        const edge = state.activeEdges.find(e => e.id === state.selectedEdgeId);
+        if (edge) {
+          const pair = new Set([edge.source.id, edge.target.id]);
+          nodeLayer.selectAll('circle.node-circle').classed('dimmed', d => !pair.has(d.id));
+          labelLayer.selectAll('text.node-label').classed('dimmed', d => !pair.has(d.id));
+          edgeLayer.selectAll('path.edge-visible')
+            .classed('dimmed', d => d.id !== state.selectedEdgeId)
+            .classed('edge-highlighted', d => d.id === state.selectedEdgeId);
+          particleLayer.selectAll('circle.flow-particle').classed('dimmed', d => d.id !== state.selectedEdgeId);
+        }
+      }
+    }
+
+    function handleNodeClick(d) {
+      if (state.pathMode) {
+        if (!state.pathStartId) {
+          state.pathStartId = d.id;
+          document.getElementById('path-banner-text').innerHTML =
+            `Nguồn: <strong>${d.short}</strong> → Chọn <strong>Node đích</strong>...`;
+          selectNode(d.id, false);
+        } else {
+          const res = findShortestPath(state.pathStartId, d.id, state.activeNodes, state.activeEdges);
+          if (res) {
+            state.pathResult = res;
+            const chain = res.sequence.map(id => rawNodes.find(n => n.id === id)?.short || id).join(' → ');
+            document.getElementById('path-banner-text').innerHTML =
+              `Đường đi (${res.sequence.length - 1} bước): <strong>${chain}</strong>`;
+            applyCurrentSelectionStyles();
+          } else {
+            showToast('Không có đường nối giữa 2 văn bản này trong tập lọc hiện tại.');
+          }
+          state.pathStartId = null;
+        }
+        return;
+      }
+      selectNode(d.id, true);
+    }
+
+    function selectNode(nodeId, switchTab = true) {
+      state.selectedNodeId = nodeId;
+      state.selectedEdgeId = null;
+      applyCurrentSelectionStyles();
+      renderInspector();
+      renderCentralityTab();
+      if (switchTab) switchRightTab('inspector');
+    }
+
+    function selectEdge(edgeId) {
+      state.selectedEdgeId = edgeId;
+      state.selectedNodeId = null;
+      applyCurrentSelectionStyles();
+      renderInspector();
+      switchRightTab('inspector');
+    }
+
+    function zoomToNode(nodeId) {
+      const node = state.activeNodes.find(n => n.id === nodeId);
+      if (!node || node.x == null) return;
+      const scale = 1.65;
+      const transform = d3.zoomIdentity.translate(width / 2 - node.x * scale, height / 2 - node.y * scale).scale(scale);
+      svg.transition().duration(550).call(zoomBehavior.transform, transform);
+    }
+
+    function fitToScreen() {
+      if (state.activeNodes.length === 0) return;
+      const xs = state.activeNodes.map(n => n.x);
+      const ys = state.activeNodes.map(n => n.y);
+      const minX = Math.min(...xs) - 50, maxX = Math.max(...xs) + 50;
+      const minY = Math.min(...ys) - 50, maxY = Math.max(...ys) + 50;
+      const bw = maxX - minX || 1, bh = maxY - minY || 1;
+      const scale = Math.min(1.4, 0.88 / Math.max(bw / width, bh / height));
+      const tx = width / 2 - (minX + bw / 2) * scale;
+      const ty = height / 2 - (minY + bh / 2) * scale;
+      svg.transition().duration(500).call(zoomBehavior.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+    }
+
+    // =========================================================================
+    // 7. RIGHT SIDEBAR: INSPECTOR (NODE & EDGE VECTOR 6D)
+    // =========================================================================
+    function renderInspector() {
+      const panel = document.getElementById('tab-inspector');
+
+      if (state.selectedEdgeId) {
+        const edge = state.activeEdges.find(e => e.id === state.selectedEdgeId);
+        if (!edge) { panel.innerHTML = `<div class="text-xs text-slate-500">Chọn một văn bản hoặc cạnh để phân tích.</div>`; return; }
+
+        const ev = state.edgeVectors.get(edge.id);
+        const st = EDGE_STYLES[edge.relType];
+        const sNode = state.activeNodes.find(n => n.id === (edge.source.id || edge.source));
+        const tNode = state.activeNodes.find(n => n.id === (edge.target.id || edge.target));
+
+        // Compute Top 3 Cosine Similarity edges
+        const sims = state.activeEdges
+          .filter(other => other.id !== edge.id)
+          .map(other => {
+            const oev = state.edgeVectors.get(other.id);
+            return { other, sim: cosineSimilarity(ev.vec, oev.vec) };
+          })
+          .sort((a, b) => b.sim - a.sim)
+          .slice(0, 3);
+
+        const dims = [
+          { name: 'e_guides (Hướng dẫn)', val: ev.vec[0], color: '#38bdf8', max: 1 },
+          { name: 'e_replaces (Thay thế)', val: ev.vec[1], color: '#f43f5e', max: 1 },
+          { name: 'e_amends (Sửa đổi)', val: ev.vec[2], color: '#fb923c', max: 1 },
+          { name: 'e_references (Dẫn chiếu)', val: ev.vec[3], color: '#34d399', max: 1 },
+          { name: 'w_binding (Trọng số)', val: ev.vec[4], color: '#a855f7', max: 1 },
+          { name: `Δt_norm (${ev.dt >= 0 ? '+' : ''}${ev.dt} năm)`, val: Math.abs(ev.vec[5]), raw: ev.vec[5], color: '#facc15', max: 1 }
+        ];
+
+        panel.innerHTML = `
+          <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full" style="background:${st.color}22; color:${st.color}; border:1px solid ${st.color}55">
+                Edge Vector 6D
+              </span>
+              <span class="text-[10px] font-mono text-slate-400">ΔHierarchy: ${ev.dHier >= 0 ? '+' : ''}${ev.dHier}</span>
+            </div>
+
+            <div class="flex items-center gap-2 text-xs font-bold text-slate-100">
+              <button onclick="selectNode('${sNode.id}'); zoomToNode('${sNode.id}')" class="px-2 py-1 rounded bg-slate-850 hover:bg-slate-800 border border-slate-700 truncate">${sNode.short}</button>
+              <span style="color:${st.color}">→</span>
+              <button onclick="selectNode('${tNode.id}'); zoomToNode('${tNode.id}')" class="px-2 py-1 rounded bg-slate-850 hover:bg-slate-800 border border-slate-700 truncate">${tNode.short}</button>
+            </div>
+
+            <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 font-mono text-[11px] text-sky-300 break-all">
+              e⃗(${sNode.id} → ${tNode.id}) = [${ev.vec.join(', ')}]
+            </div>
+
+            <div class="text-xs text-slate-300 leading-relaxed">
+              <span class="text-slate-500 font-semibold">Căn cứ / Mô tả:</span> ${edge.clause}
+            </div>
+          </div>
+
+          <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+            <div class="text-xs font-semibold text-slate-200 mb-1">Phân rã thành phần Vector</div>
+            ${dims.map(dim => `
+              <div class="space-y-0.5">
+                <div class="flex justify-between text-[11px]">
+                  <span class="text-slate-400">${dim.name}</span>
+                  <span class="font-mono text-slate-200">${dim.raw !== undefined ? dim.raw.toFixed(2) : dim.val.toFixed(2)}</span>
+                </div>
+                <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div class="h-full rounded-full" style="width:${Math.min(100, dim.val * 100)}%; background:${dim.color}"></div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-200">Top 3 Cạnh tương đồng nhất</span>
+              <span class="text-[10px] font-mono text-emerald-400">Cosine Sim</span>
+            </div>
+            <div class="space-y-1.5">
+              ${sims.map(({ other, sim }) => {
+                const os = other.source.short || other.source;
+                const ot = other.target.short || other.target;
+                return `
+                  <button onclick="selectEdge('${other.id}')" class="w-full text-left p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 flex items-center justify-between transition">
+                    <div class="min-w-0 pr-2">
+                      <div class="text-[11px] font-medium text-slate-200 truncate">${os} → ${ot}</div>
+                      <div class="text-[10px] text-slate-500 truncate">${other.clause}</div>
+                    </div>
+                    <span class="font-mono text-[11px] font-semibold text-emerald-400 shrink-0">${(sim * 100).toFixed(1)}%</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // Node Inspector
+      const node = state.activeNodes.find(n => n.id === state.selectedNodeId) || state.activeNodes[0];
+      if (!node) {
+        panel.innerHTML = `<div class="text-xs text-slate-500">Không có văn bản nào trong bộ lọc hiện tại.</div>`;
+        return;
+      }
+
+      const m = state.metrics.get(node.id);
+      const outgoing = state.activeEdges.filter(e => (e.source.id || e.source) === node.id);
+      const incoming = state.activeEdges.filter(e => (e.target.id || e.target) === node.id);
+
+      // Max values for relative bars
+      const allM = Array.from(state.metrics.values());
+      const maxPR = Math.max(...allM.map(x => x.pagerank), 0.001);
+      const maxBtw = Math.max(...allM.map(x => x.betweenness), 0.001);
+      const maxCls = Math.max(...allM.map(x => x.closeness), 0.001);
+      const maxDeg = Math.max(...allM.map(x => x.degree), 1);
+
+      const bars = [
+        { label: 'PageRank', val: m.pagerank.toFixed(4), pct: (m.pagerank / maxPR) * 100, color: '#38bdf8' },
+        { label: 'Betweenness', val: m.betweenness.toFixed(4), pct: (m.betweenness / maxBtw) * 100, color: '#a855f7' },
+        { label: 'Harmonic Closeness', val: m.closeness.toFixed(4), pct: (m.closeness / maxCls) * 100, color: '#10b981' },
+        { label: 'Total Degree', val: `${m.degree} (In:${m.inDegree} / Out:${m.outDegree})`, pct: (m.degree / maxDeg) * 100, color: '#f59e0b' }
+      ];
+
+      panel.innerHTML = `
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full" style="background:${NODE_COLORS[node.type]}22; color:${NODE_COLORS[node.type]}; border:1px solid ${NODE_COLORS[node.type]}55">
+              ${NODE_TYPE_LABELS[node.type]}
+            </span>
+            <span class="text-[10px] font-mono px-2 py-0.5 rounded-full ${node.status === 'active' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40' : 'bg-slate-800 text-slate-400 border border-slate-700'}">
+              ${node.status === 'active' ? 'Đang hiệu lực' : 'Bị thay thế'}
+            </span>
+          </div>
+          <div>
+            <div class="text-sm font-bold text-slate-100">${node.short}</div>
+            <div class="text-[11px] text-slate-400">${node.label}</div>
+          </div>
+          <div class="flex items-center gap-3 text-[11px] font-mono text-slate-400 pt-1">
+            <span>Năm: <strong class="text-slate-200">${node.year}</strong></span>
+            <span>•</span>
+            <span>Lĩnh vực: <strong class="text-slate-200">${node.domain}</strong></span>
+          </div>
+          <p class="text-xs text-slate-300 leading-relaxed pt-1 border-t border-slate-800/80">${node.desc}</p>
+        </div>
+
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+          <div class="text-xs font-semibold text-slate-200 mb-1">Hồ sơ Centrality</div>
+          ${bars.map(b => `
+            <div class="space-y-0.5">
+              <div class="flex justify-between text-[11px]">
+                <span class="text-slate-400">${b.label}</span>
+                <span class="font-mono text-slate-200">${b.val}</span>
+              </div>
+              <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div class="h-full rounded-full" style="width:${Math.max(4, b.pct)}%; background:${b.color}"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+          <div class="text-xs font-semibold text-slate-200">Outgoing Edge Vectors (${outgoing.length})</div>
+          ${outgoing.length === 0 ? '<div class="text-[11px] text-slate-500">Không có liên kết đi ra.</div>' : `
+            <div class="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+              ${outgoing.map(e => {
+                const st = EDGE_STYLES[e.relType];
+                const tShort = e.target.short || e.target;
+                return `
+                  <button onclick="selectEdge('${e.id}')" class="w-full text-left p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800/90 transition">
+                    <div class="flex items-center justify-between text-[11px]">
+                      <span class="font-semibold text-slate-200">→ ${tShort}</span>
+                      <span class="font-mono text-[10px]" style="color:${st.color}">${st.label.split(' ')[0]} · w=${e.weight}</span>
+                    </div>
+                    <div class="text-[10px] text-slate-400 truncate mt-0.5">${e.clause}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-2">
+          <div class="text-xs font-semibold text-slate-200">Incoming Edge Vectors (${incoming.length})</div>
+          ${incoming.length === 0 ? '<div class="text-[11px] text-slate-500">Không có liên kết đi vào.</div>' : `
+            <div class="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+              ${incoming.map(e => {
+                const st = EDGE_STYLES[e.relType];
+                const sShort = e.source.short || e.source;
+                return `
+                  <button onclick="selectEdge('${e.id}')" class="w-full text-left p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800/90 transition">
+                    <div class="flex items-center justify-between text-[11px]">
+                      <span class="font-semibold text-slate-200">← ${sShort}</span>
+                      <span class="font-mono text-[10px]" style="color:${st.color}">${st.label.split(' ')[0]} · w=${e.weight}</span>
+                    </div>
+                    <div class="text-[10px] text-slate-400 truncate mt-0.5">${e.clause}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 8. TAB 2: 2D SCATTER PLOT & CENTRALITY RANKING (LINKED VIEW)
+    // =========================================================================
+    function renderCentralityTab() {
+      const xKey = document.getElementById('scatter-x').value;
+      const yKey = document.getElementById('scatter-y').value;
+      const sSvg = d3.select('#scatter-svg');
+      sSvg.selectAll('*').remove();
+
+      const sw = 285, sh = 195;
+      const margin = { top: 12, right: 14, bottom: 26, left: 36 };
+      const iw = sw - margin.left - margin.right;
+      const ih = sh - margin.top - margin.bottom;
+
+      const g = sSvg.attr('viewBox', `0 0 ${sw} ${sh}`)
+        .append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+
+      const data = state.activeNodes.map(n => ({
+        node: n,
+        x: state.metrics.get(n.id)?.[xKey] ?? 0,
+        y: state.metrics.get(n.id)?.[yKey] ?? 0
+      }));
+
+      const xScale = d3.scaleLinear().domain([0, d3.max(data, d => d.x) * 1.1 || 1]).range([0, iw]);
+      const yScale = d3.scaleLinear().domain([0, d3.max(data, d => d.y) * 1.12 || 0.1]).range([ih, 0]);
+
+      g.append('g')
+        .attr('transform', `translate(0,${ih})`)
+        .call(d3.axisBottom(xScale).ticks(4))
+        .attr('color', '#475569').attr('font-size', '9px');
+
+      g.append('g')
+        .call(d3.axisLeft(yScale).ticks(4).tickFormat(d3.format('.2f')))
+        .attr('color', '#475569').attr('font-size', '9px');
+
+      g.selectAll('circle.scatter-dot')
+        .data(data)
+        .join('circle')
+        .attr('class', 'scatter-dot')
+        .attr('cx', d => xScale(d.x))
+        .attr('cy', d => yScale(d.y))
+        .attr('r', d => d.node.id === state.selectedNodeId ? 6 : 4)
+        .attr('fill', d => NODE_COLORS[d.node.type])
+        .attr('stroke', d => d.node.id === state.selectedNodeId ? '#fff' : '#0f172a')
+        .attr('stroke-width', d => d.node.id === state.selectedNodeId ? 2 : 1)
+        .style('cursor', 'pointer')
+        .on('mouseenter', (event, d) => {
+          showTooltip(event, `<div class="font-bold text-slate-100">${d.node.short}</div><div class="font-mono text-[10px] text-sky-300">${xKey}: ${d.x} | ${yKey}: ${d.y.toFixed(4)}</div>`);
+        })
+        .on('mousemove', moveTooltip)
+        .on('mouseleave', hideTooltip)
+        .on('click', (event, d) => {
+          selectNode(d.node.id, false);
+          zoomToNode(d.node.id);
+        });
+
+      // Ranking List
+      const metric = state.centralityMetric;
+      document.getElementById('ranking-metric-badge').textContent = METRIC_LABELS[metric];
+      const ranked = [...state.activeNodes]
+        .map(n => ({ n, val: state.metrics.get(n.id)?.[metric] ?? 0 }))
+        .sort((a, b) => b.val - a.val)
+        .slice(0, 12);
+
+      const maxV = Math.max(ranked[0]?.val || 1, 0.0001);
+      const listEl = document.getElementById('centrality-ranking-list');
+      listEl.innerHTML = ranked.map((item, idx) => `
+        <button onclick="selectNode('${item.n.id}', false); zoomToNode('${item.n.id}')"
+          class="w-full text-left p-1.5 rounded-lg hover:bg-slate-850 transition flex items-center gap-2 ${item.n.id === state.selectedNodeId ? 'bg-slate-850 border border-sky-500/40' : ''}">
+          <span class="font-mono text-[10px] text-slate-500 w-4">${idx + 1}.</span>
+          <div class="flex-1 min-w-0">
+            <div class="flex justify-between text-[11px]">
+              <span class="font-medium text-slate-200 truncate">${item.n.short}</span>
+              <span class="font-mono text-sky-400">${Number.isInteger(item.val) ? item.val : item.val.toFixed(4)}</span>
+            </div>
+            <div class="w-full h-1 bg-slate-800 rounded-full mt-1 overflow-hidden">
+              <div class="h-full rounded-full" style="width:${(item.val / maxV) * 100}%; background:${NODE_COLORS[item.n.type]}"></div>
+            </div>
+          </div>
+        </button>
+      `).join('');
+    }
+
+    // =========================================================================
+    // 9. TAB 3: EDGE VECTORS TABLE
+    // =========================================================================
+    function renderEdgeVectorsTable() {
+      const listEl = document.getElementById('edge-vectors-list');
+      const filtered = state.activeEdges.filter(e =>
+        state.vectorTableFilter === 'all' || e.relType === state.vectorTableFilter
+      );
+
+      listEl.innerHTML = filtered.map(e => {
+        const ev = state.edgeVectors.get(e.id);
+        const st = EDGE_STYLES[e.relType];
+        const sShort = e.source.short || e.source;
+        const tShort = e.target.short || e.target;
+        return `
+          <button onclick="selectEdge('${e.id}')"
+            class="w-full text-left p-2 rounded-lg bg-slate-950/80 hover:bg-slate-850 border ${state.selectedEdgeId === e.id ? 'border-sky-500' : 'border-slate-800/90'} transition">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-semibold text-slate-200 truncate">${sShort} → ${tShort}</span>
+              <span class="w-2 h-2 rounded-full shrink-0" style="background:${st.color}"></span>
+            </div>
+            <div class="font-mono text-[10px] text-sky-300/90 mt-0.5">[${ev.vec.join(', ')}]</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    // =========================================================================
+    // 10. UI EVENT LISTENERS & CONTROLS
+    // =========================================================================
+    function switchRightTab(tabName) {
+      document.querySelectorAll('.right-tab').forEach(btn => {
+        const active = btn.dataset.tab === tabName;
+        btn.classList.toggle('text-sky-400', active);
+        btn.classList.toggle('border-sky-400', active);
+        btn.classList.toggle('text-slate-400', !active);
+        btn.classList.toggle('border-transparent', !active);
+      });
+      document.querySelectorAll('.tab-panel').forEach(p => {
+        p.classList.toggle('hidden', p.id !== `tab-${tabName}`);
+      });
+    }
+
+    document.querySelectorAll('.right-tab').forEach(btn => {
+      btn.addEventListener('click', () => switchRightTab(btn.dataset.tab));
+    });
+
+    // Left sidebar collapse
+    document.getElementById('btn-toggle-left').addEventListener('click', () => {
+      document.getElementById('left-sidebar').classList.toggle('collapsed');
+      setTimeout(() => { width = container.clientWidth; height = container.clientHeight; }, 250);
+    });
+
+    // Centrality selector
+    document.getElementById('centrality-select').addEventListener('change', (e) => {
+      state.centralityMetric = e.target.value;
+      rebuildGraph();
+    });
+
+    // Layout buttons
+    document.querySelectorAll('.layout-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.layout = btn.dataset.layout;
+        document.querySelectorAll('.layout-btn').forEach(b => {
+          const isAct = b === btn;
+          b.className = isAct
+            ? 'layout-btn active text-left px-2.5 py-1.5 rounded-lg text-xs font-medium border border-sky-500/70 bg-sky-500/15 text-sky-300 flex items-center justify-between transition'
+            : 'layout-btn text-left px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-800 bg-slate-950/60 hover:bg-slate-850 text-slate-300 flex items-center justify-between transition';
+        });
+        renderNetwork();
+      });
+    });
+
+    // Checkboxes
+    document.querySelectorAll('.filter-node-type').forEach(cb => {
+      cb.addEventListener('change', () => {
+        cb.checked ? state.nodeTypes.add(cb.value) : state.nodeTypes.delete(cb.value);
+        rebuildGraph();
+      });
+    });
+    document.querySelectorAll('.filter-edge-type').forEach(cb => {
+      cb.addEventListener('change', () => {
+        cb.checked ? state.edgeTypes.add(cb.value) : state.edgeTypes.delete(cb.value);
+        rebuildGraph();
+      });
+    });
+    document.querySelectorAll('.filter-status').forEach(cb => {
+      cb.addEventListener('change', () => {
+        cb.checked ? state.statuses.add(cb.value) : state.statuses.delete(cb.value);
+        rebuildGraph();
+      });
+    });
+
+    // Toggles
+    document.getElementById('toggle-particles').addEventListener('change', (e) => {
+      state.showParticles = e.target.checked;
+      renderNetwork();
+    });
+    document.getElementById('toggle-labels').addEventListener('change', (e) => {
+      state.showLabels = e.target.checked;
+      labelLayer.selectAll('text.node-label').style('display', state.showLabels ? 'block' : 'none');
+    });
+    document.getElementById('toggle-directed').addEventListener('change', (e) => {
+      state.directedCentrality = e.target.checked;
+      rebuildGraph();
+    });
+
+    // Scatter axis change
+    document.getElementById('scatter-x').addEventListener('change', renderCentralityTab);
+    document.getElementById('scatter-y').addEventListener('change', renderCentralityTab);
+
+    // Edge vectors table filter
+    document.querySelectorAll('.vfilter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.vectorTableFilter = btn.dataset.vfilter;
+        document.querySelectorAll('.vfilter-btn').forEach(b => {
+          const act = b === btn;
+          b.className = act
+            ? 'vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40'
+            : 'vfilter-btn px-2 py-1 rounded-md text-[11px] font-medium bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200';
+        });
+        renderEdgeVectorsTable();
+      });
+    });
+
+    // Search
+    const searchInput = document.getElementById('search-input');
+    const searchResults = document.getElementById('search-results');
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) { searchResults.classList.add('hidden'); return; }
+      const matches = state.activeNodes.filter(n =>
+        n.short.toLowerCase().includes(q) || n.label.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)
+      ).slice(0, 6);
+
+      if (matches.length === 0) {
+        searchResults.innerHTML = `<div class="p-2 text-[11px] text-slate-500">Không tìm thấy văn bản.</div>`;
+      } else {
+        searchResults.innerHTML = matches.map(n => `
+          <button class="w-full text-left px-2.5 py-1.5 hover:bg-slate-850 text-xs flex items-center justify-between" onclick="focusFromSearch('${n.id}')">
+            <span class="text-slate-200 font-medium truncate">${n.short}</span>
+            <span class="text-[10px] font-mono text-slate-500">${n.year}</span>
+          </button>
+        `).join('');
+      }
+      searchResults.classList.remove('hidden');
+    });
+
+    window.focusFromSearch = function(id) {
+      searchResults.classList.add('hidden');
+      searchInput.value = '';
+      selectNode(id, true);
+      zoomToNode(id);
+    };
+
+    // Shortest Path Mode
+    document.getElementById('btn-path-mode').addEventListener('click', () => {
+      state.pathMode = !state.pathMode;
+      state.pathStartId = null;
+      state.pathResult = null;
+      document.getElementById('path-banner').classList.toggle('hidden', !state.pathMode);
+      document.getElementById('path-banner-text').innerHTML = 'Chế độ Tìm đường đi ngắn nhất: Chọn <strong>Node nguồn</strong>...';
+      applyCurrentSelectionStyles();
+    });
+
+    document.getElementById('btn-exit-path').addEventListener('click', () => {
+      state.pathMode = false;
+      state.pathStartId = null;
+      state.pathResult = null;
+      document.getElementById('path-banner').classList.add('hidden');
+      applyCurrentSelectionStyles();
+    });
+
+    // Zoom & Reset
+    document.getElementById('btn-zoom-in').addEventListener('click', () => svg.transition().duration(250).call(zoomBehavior.scaleBy, 1.3));
+    document.getElementById('btn-zoom-out').addEventListener('click', () => svg.transition().duration(250).call(zoomBehavior.scaleBy, 0.77));
+    document.getElementById('btn-zoom-fit').addEventListener('click', fitToScreen);
+    document.getElementById('btn-reset-view').addEventListener('click', () => {
+      state.pathMode = false;
+      state.pathResult = null;
+      state.selectedEdgeId = null;
+      state.selectedNodeId = 'TT99';
+      document.getElementById('path-banner').classList.add('hidden');
+      applyCurrentSelectionStyles();
+      renderInspector();
+      fitToScreen();
+    });
+
+    // Modal: Add Node / Edge
+    const addModal = document.getElementById('add-modal');
+    const formAddNode = document.getElementById('form-add-node');
+    const formAddEdge = document.getElementById('form-add-edge');
+
+    function populateEdgeDropdowns() {
+      const opts = rawNodes.map(n => `<option value="${n.id}">${n.short} (${n.year})</option>`).join('');
+      document.getElementById('new-edge-source').innerHTML = opts;
+      document.getElementById('new-edge-target').innerHTML = opts;
+    }
+
+    document.getElementById('btn-open-modal').addEventListener('click', () => {
+      populateEdgeDropdowns();
+      addModal.classList.remove('hidden');
+    });
+    document.getElementById('btn-close-modal').addEventListener('click', () => addModal.classList.add('hidden'));
+    document.querySelectorAll('.btn-cancel-modal').forEach(b => b.addEventListener('click', () => addModal.classList.add('hidden')));
+
+    document.getElementById('modal-tab-node').addEventListener('click', () => {
+      formAddNode.classList.remove('hidden');
+      formAddEdge.classList.add('hidden');
+      document.getElementById('modal-tab-node').className = 'py-2.5 text-sky-400 border-b-2 border-sky-400';
+      document.getElementById('modal-tab-edge').className = 'py-2.5 text-slate-400 border-b-2 border-transparent';
+    });
+    document.getElementById('modal-tab-edge').addEventListener('click', () => {
+      formAddEdge.classList.remove('hidden');
+      formAddNode.classList.add('hidden');
+      document.getElementById('modal-tab-edge').className = 'py-2.5 text-emerald-400 border-b-2 border-emerald-400';
+      document.getElementById('modal-tab-node').className = 'py-2.5 text-slate-400 border-b-2 border-transparent';
+    });
+
+    formAddNode.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const id = document.getElementById('new-node-id').value.trim().toUpperCase().replace(/\s+/g, '');
+      if (rawNodes.some(n => n.id === id)) {
+        showToast('Mã ID văn bản đã tồn tại!');
+        return;
+      }
+      rawNodes.push({
+        id,
+        short: document.getElementById('new-node-short').value.trim(),
+        label: document.getElementById('new-node-label').value.trim(),
+        type: document.getElementById('new-node-type').value,
+        year: parseInt(document.getElementById('new-node-year').value, 10) || 2026,
+        domain: 'Bổ sung',
+        status: document.getElementById('new-node-status').value,
+        desc: document.getElementById('new-node-desc').value.trim() || 'Văn bản bổ sung bởi người dùng.'
+      });
+      addModal.classList.add('hidden');
+      formAddNode.reset();
+      updateCounts();
+      state.selectedNodeId = id;
+      rebuildGraph();
+      showToast(`Đã thêm văn bản ${id} và cập nhật Centrality!`);
+    });
+
+    formAddEdge.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const source = document.getElementById('new-edge-source').value;
+      const target = document.getElementById('new-edge-target').value;
+      if (source === target) {
+        showToast('Văn bản nguồn và đích không được trùng nhau!');
+        return;
+      }
+      const newId = `e_${rawEdges.length + 1}`;
+      rawEdges.push({
+        id: newId,
+        source,
+        target,
+        relType: document.getElementById('new-edge-rel').value,
+        weight: parseFloat(document.getElementById('new-edge-weight').value) || 0.85,
+        clause: document.getElementById('new-edge-clause').value.trim()
+      });
+      addModal.classList.add('hidden');
+      formAddEdge.reset();
+      updateCounts();
+      state.selectedEdgeId = newId;
+      state.selectedNodeId = null;
+      rebuildGraph();
+      showToast('Đã thêm Edge Vector mới và tính lại Centrality!');
+    });
+
+    // Toast helper
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.opacity = '1';
+      setTimeout(() => { t.style.opacity = '0'; }, 2800);
+    }
+
+    // Window resize
+    window.addEventListener('resize', () => {
+      width = container.clientWidth || 800;
+      height = container.clientHeight || 600;
+    });
+
+    // =========================================================================
+    // 11. INITIALIZE
+    // =========================================================================
+    updateCounts();
+    rebuildGraph();
+    setTimeout(fitToScreen, 700);
+  </script>
+</body>
+</html>
