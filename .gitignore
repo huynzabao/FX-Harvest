@@ -18,6 +18,9 @@ venv/
 
 # App cache & temporary files
 fx_app/.cache/
+build/
+dist/
+*.spec
 *.tmp
 *.log
 *.swp
