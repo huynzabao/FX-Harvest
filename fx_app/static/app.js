@@ -40,7 +40,71 @@
     rows: [],
     loading: false,
     es: null,
+    fetchStartMs: 0,
   };
+
+  function fmtDuration(sec) {
+    const s = Math.max(1, Math.round(sec));
+    if (s < 60) return `${s} giây`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return rem ? `${m} phút ${rem} giây` : `${m} phút`;
+  }
+
+  function computeEtaInfo() {
+    const validBanks = S.selectedBanks.filter((id) => getBank(id).available !== false);
+    const sVal = $("#startDate")?.value || "";
+    const eVal = $("#endDate")?.value || sVal;
+    if (!validBanks.length) {
+      return { ok: false, muted: true, text: "Chọn ngân hàng để xem thời gian dự kiến" };
+    }
+    if (!sVal) {
+      return { ok: false, muted: true, text: "Chọn khoảng ngày để xem thời gian dự kiến" };
+    }
+    let s = sVal;
+    let e = eVal < s ? s : eVal;
+    const tStr = todayIso();
+    if (e > tStr) e = tStr;
+    if (s > e) s = e;
+    const days = Math.max(1, Math.round((parse(e) - parse(s)) / 86400000) + 1);
+    if (days > 800) {
+      return {
+        ok: false,
+        warn: true,
+        days,
+        banks: validBanks.length,
+        text: `Khoảng ngày (${days} ngày) vượt giới hạn 800 ngày/lần`,
+      };
+    }
+    const tasks = validBanks.length * days;
+    // 4 luồng song song, ~0.20s/lượt chưa cache + ~0.8s khởi tạo kết nối
+    const estSec = Math.max(2, Math.ceil(0.8 + tasks * 0.20));
+    return {
+      ok: true,
+      days,
+      banks: validBanks.length,
+      tasks,
+      estSec,
+      text: `Dự kiến tải: ~${fmtDuration(estSec)} (${validBanks.length} NH · ${days} ngày)`,
+    };
+  }
+
+  function renderEta() {
+    const badge = $("#etaBadge");
+    const txt = $("#etaText");
+    if (!badge || !txt) return;
+    const info = computeEtaInfo();
+    badge.classList.toggle("is-warn", !!info.warn);
+    badge.classList.toggle("is-muted", !!info.muted);
+    txt.textContent = info.text;
+  }
+
+  function dismissBootSplash() {
+    const sp = $("#bootSplash");
+    if (!sp || sp.classList.contains("is-done")) return;
+    sp.classList.add("is-done");
+    setTimeout(() => sp.remove(), 280);
+  }
 
   function toast(msg, kind = "") {
     const el = document.createElement("div");
@@ -124,10 +188,7 @@
       const active = S.selectedBanks.includes(b.id);
       const unavail = b.available === false;
       const title = unavail && b.note ? ` title="${esc(b.note)}"` : "";
-      return `<button type="button" class="bank-pill ${active ? "active" : ""} ${unavail ? "is-unavailable" : ""}" data-bank="${esc(b.id)}" aria-pressed="${active}"${title}>
-        <span class="dot" aria-hidden="true"></span>
-        <span>${esc(b.name)}</span>
-      </button>`;
+      return `<button type="button" class="pill bank-pill ${active ? "active" : ""} ${unavail ? "is-unavailable" : ""}" data-bank="${esc(b.id)}" aria-pressed="${active}"${title}>${esc(b.name)}</button>`;
     }).join("");
   }
 
@@ -158,7 +219,7 @@
     pills.classList.toggle("is-multi", S.multiCurrencies);
     pills.innerHTML = curs.map((c) => {
       const active = S.selectedCurrencies.includes(c);
-      return `<button type="button" class="cur-pill ${active ? "active" : ""}" data-cur="${esc(c)}" aria-pressed="${active}">${esc(c)}</button>`;
+      return `<button type="button" class="pill cur-pill ${active ? "active" : ""}" data-cur="${esc(c)}" aria-pressed="${active}">${esc(c)}</button>`;
     }).join("");
   }
 
@@ -226,22 +287,22 @@
     const maxV = vals.length ? Math.max(...vals) : null;
 
     $("#kpiStrip").innerHTML = `
-      <div class="kpi" style="--kpi-c: var(--blue)">
+      <div class="kpi glass">
         <div class="kpi-title">Mua chuyển khoản (${esc(S.focusCurrency)})</div>
-        <div class="kpi-val">${nf(latest.transfer_buy)}</div>
+        <div class="kpi-val is-buy">${nf(latest.transfer_buy)}</div>
         <div class="kpi-sub">${esc(bank.name)} · ${fmtDate(latest.date)}</div>
       </div>
-      <div class="kpi" style="--kpi-c: var(--green)">
+      <div class="kpi glass">
         <div class="kpi-title">Bán chuyển khoản (${esc(S.focusCurrency)})</div>
-        <div class="kpi-val">${nf(latest.transfer_sell)}</div>
+        <div class="kpi-val is-sell">${nf(latest.transfer_sell)}</div>
         <div class="kpi-sub">${esc(quoteRef)}</div>
       </div>
-      <div class="kpi" style="--kpi-c: #64748b">
+      <div class="kpi glass">
         <div class="kpi-title">Tỷ giá trung bình</div>
         <div class="kpi-val">${nf(mid)}</div>
         <div class="kpi-sub">(Mua CK + Bán CK) / 2</div>
       </div>
-      <div class="kpi" style="--kpi-c: var(--navy)">
+      <div class="kpi glass">
         <div class="kpi-title">Kỳ dữ liệu</div>
         <div class="kpi-val">${series.length} ngày</div>
         <div class="kpi-sub">Thấp nhất ${nf(minV)} – Cao nhất ${nf(maxV)}</div>
@@ -472,6 +533,7 @@
     ensureFocusValid();
     renderBanks();
     renderCurrencies();
+    renderEta();
     const has = S.rows.length > 0;
     const canExport = has && !S.loading && S.selectedBanks.length > 0 && S.selectedCurrencies.length > 0;
     $("#emptyState").classList.toggle("hidden", has);
@@ -489,18 +551,28 @@
     S.loading = on;
     const btn = $("#fetchBtn");
     btn.classList.toggle("is-loading", on);
+    const pct = total ? Math.round((done / total) * 100) : 0;
     $("#fetchBtnLabel").textContent = on
-      ? (total ? `Đang tải (${Math.round((done / total) * 100)}%) · Bấm để dừng` : "Đang kết nối...")
+      ? (total ? `Đang tải (${pct}%) · Bấm để dừng` : "Đang kết nối...")
       : "Tải dữ liệu tỷ giá";
     $("#progressStrip").classList.toggle("hidden", !on);
+    const validBankCount = S.selectedBanks.filter((id) => getBank(id).available !== false).length || S.selectedBanks.length;
     if (on && total) {
-      $("#progressFill").style.width = `${Math.round((done / total) * 100)}%`;
-      $("#progressCount").textContent = `${done} / ${total} lượt`;
-      $("#progressText").textContent = `Đang tải dữ liệu ${S.selectedBanks.length} ngân hàng...`;
+      $("#progressFill").style.width = `${pct}%`;
+      $("#progressCount").textContent = `${done} / ${total} lượt (${pct}%)`;
+      if (done < total) {
+        const elapsedSec = Math.max(0.15, (performance.now() - (S.fetchStartMs || performance.now())) / 1000);
+        const perTask = done >= 3 ? elapsedSec / done : 0.20;
+        const remainSec = Math.max(1, Math.ceil((total - done) * perTask));
+        $("#progressText").textContent = `Đang tải dữ liệu ${validBankCount} ngân hàng · Còn khoảng ~${fmtDuration(remainSec)}`;
+      } else {
+        $("#progressText").textContent = "Đang hoàn tất tổng hợp dữ liệu...";
+      }
     } else if (on) {
+      const info = computeEtaInfo();
       $("#progressFill").style.width = "0%";
-      $("#progressCount").textContent = "";
-      $("#progressText").textContent = "Đang kết nối...";
+      $("#progressCount").textContent = info.ok ? `Dự kiến ~${fmtDuration(info.estSec)}` : "";
+      $("#progressText").textContent = "Đang kết nối tới cổng tỷ giá ngân hàng...";
     }
     $("#exportBtn").disabled = !S.rows.length || on || !S.selectedBanks.length || !S.selectedCurrencies.length;
   }
@@ -532,6 +604,7 @@
     savePrefs();
 
     S.rows = [];
+    S.fetchStartMs = performance.now();
     const seenPrimary = new Set();
     setLoading(true, 0, 0);
 
@@ -621,7 +694,7 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      const sheetCount = banksPayload.length * S.selectedCurrencies.length * 2;
+      const sheetCount = banksPayload.length * S.selectedCurrencies.length * 2 + 1;
       toast(`Đã xuất ${fname} (${sheetCount} sheet)`, "ok");
     } catch (e) {
       toast(`Xuất Excel thất bại: ${e.message}`, "err");
@@ -750,17 +823,20 @@
     $("#startDate").value = s;
     $("#endDate").value = en;
     highlightRangeBtn();
+    renderEta();
     savePrefs();
   });
 
   $("#startDate").addEventListener("change", () => {
     if ($("#endDate").value < $("#startDate").value) $("#endDate").value = $("#startDate").value;
     highlightRangeBtn();
+    renderEta();
     savePrefs();
   });
   $("#endDate").addEventListener("change", () => {
     if ($("#endDate").value < $("#startDate").value) $("#startDate").value = $("#endDate").value;
     highlightRangeBtn();
+    renderEta();
     savePrefs();
   });
 
@@ -782,6 +858,7 @@
   // Init
   initDates();
   renderAll();
+  setTimeout(dismissBootSplash, 450);
   fetch("/api/banks")
     .then((r) => (r.ok ? r.json() : null))
     .then((banks) => {
@@ -793,7 +870,11 @@
         }
         ensureFocusValid();
         renderBanks();
+        renderEta();
       }
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => {
+      setTimeout(dismissBootSplash, 140);
+    });
 })();

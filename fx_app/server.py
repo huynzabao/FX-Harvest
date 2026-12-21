@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import mimetypes
+import re
 import sys
 import threading
 import time
@@ -46,6 +47,12 @@ def _safe_sheet(name: str) -> str:
     return cleaned[:31] or "Sheet"
 
 
+def _excel_sheet_ref(name: str) -> str:
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return name
+    return "'" + name.replace("'", "''") + "'"
+
+
 class ClientGone(Exception):
     pass
 
@@ -56,7 +63,7 @@ def _cur_rank(code: str) -> tuple[int, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FXHarvest/2.0"
+    server_version = "FXHarvest/1.2"
 
     def log_message(self, fmt, *args):
         if sys.stderr is not None:
@@ -412,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
             ("LŨY KẾ", 20),
         ]
 
+        mau_ctx = None
+
         for bank in banks:
             b_short = bank["short"]
             b_name = bank["name"]
@@ -571,6 +580,21 @@ class Handler(BaseHTTPRequestHandler):
 
                 ws_led.freeze_panes = "I2"
 
+                if mau_ctx is None or (not mau_ctx["pair_rows"] and pair_rows):
+                    mau_ctx = {
+                        "rate_name": rate_name,
+                        "ledger_name": ledger_name,
+                        "ccy": ccy,
+                        "pair_rows": pair_rows,
+                        "last_rate_row": last_rate_row,
+                        "max_rate_val": max_rate_val,
+                        "start": start,
+                        "end": end,
+                    }
+
+        if mau_ctx is not None:
+            self._populate_mau_sheet(wb, unique_sheet("Mẫu"), mau_ctx)
+
         if not wb.sheetnames:
             wb.create_sheet("Trong")
 
@@ -582,6 +606,494 @@ class Handler(BaseHTTPRequestHandler):
         ccy_tag = "-".join(currencies)[:24]
         fname = f"So_112_{bank_tag}_{ccy_tag}_{s_tag}_{e_tag}.xlsx"
         return buf.getvalue(), fname
+
+    def _populate_mau_sheet(self, wb, sheet_name: str, ctx: dict):
+        from openpyxl.formatting.rule import CellIsRule
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+        ws = wb.create_sheet(sheet_name)
+        ws.views.sheetView[0].showGridLines = True
+
+        rate_name: str = ctx["rate_name"]
+        ledger_name: str = ctx["ledger_name"]
+        ccy: str = ctx["ccy"]
+        pair_rows: list[dict] = ctx["pair_rows"]
+        last_rate_row: int = ctx["last_rate_row"]
+        max_rate_val: float = ctx["max_rate_val"]
+        sref = _excel_sheet_ref(rate_name)
+
+        fmt_fcy = '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-'
+        fmt_vnd = '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)'
+        fmt_rate_2d = "#,##0.00"
+        fmt_date = "dd/mm/yyyy"
+        er_fmt = fmt_rate_2d if (ccy in SMALL_RATE_CURS or (0 < max_rate_val < 1000)) else fmt_vnd
+
+        # Column widths (exact spec A..Q)
+        col_widths = {
+            "A": 13, "B": 13, "C": 11, "D": 32, "E": 10,
+            "F": 15, "G": 15, "H": 15, "I": 13, "J": 14,
+            "K": 18, "L": 18, "M": 19, "N": 3,
+            "O": 15, "P": 27, "Q": 58,
+        }
+        for col_letter, width in col_widths.items():
+            ws.column_dimensions[col_letter].width = width
+
+        # Fills, fonts & borders
+        fill_h_info = PatternFill("solid", fgColor="1F4E78")
+        fill_h_fcy = PatternFill("solid", fgColor="2B5B84")
+        fill_h_rate = PatternFill("solid", fgColor="375623")
+        fill_h_vnd = PatternFill("solid", fgColor="595959")
+
+        fill_input_blue = PatternFill("solid", fgColor="DBEAFE")
+        fill_sum_purple = PatternFill("solid", fgColor="EDE9FE")
+        fill_row5_yellow = PatternFill("solid", fgColor="FEF08A")
+        fill_row6_green = PatternFill("solid", fgColor="DCFCE7")
+        fill_warn_red = PatternFill("solid", fgColor="FEE2E2")
+        fill_paste_tint = PatternFill("solid", fgColor="F8FAFC")
+
+        fill_guide_title = PatternFill("solid", fgColor="334155")
+        fill_guide_sec = PatternFill("solid", fgColor="E2E8F0")
+
+        font_head = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        font_body = Font(name="Calibri", size=10, color="111827")
+        font_sum_lbl = Font(name="Calibri", size=10, bold=True, color="B91C1C")
+        font_sum_val = Font(name="Calibri", size=10, bold=True, color="111827")
+        font_input_blue = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
+        font_row5 = Font(name="Calibri", size=10, bold=True, color="92400E")
+        font_row6 = Font(name="Calibri", size=10, bold=True, color="166534")
+        font_warn_red = Font(name="Calibri", size=10, bold=True, color="B91C1C")
+
+        font_guide_title = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        font_guide_sec = Font(name="Calibri", size=10, bold=True, color="0F172A")
+        font_guide_key = Font(name="Calibri", size=10, bold=True, color="1E293B")
+        font_guide_name = Font(name="Calibri", size=10, bold=True, color="0F172A")
+        font_guide_desc = Font(name="Calibri", size=10, color="334155")
+
+        side_grid = Side(style="thin", color="D0D7DE")
+        side_blue = Side(style="medium", color="1D4ED8")
+        side_orange = Side(style="thin", color="D97706")
+        side_green = Side(style="thin", color="15803D")
+
+        border_grid = Border(left=side_grid, right=side_grid, top=side_grid, bottom=side_grid)
+        border_blue = Border(left=side_blue, right=side_blue, top=side_blue, bottom=side_blue)
+        border_orange = Border(left=side_orange, right=side_orange, top=side_orange, bottom=side_orange)
+        border_green = Border(left=side_green, right=side_green, top=side_green, bottom=side_green)
+
+        align_center_wrap = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        align_center = Alignment(horizontal="center", vertical="center")
+        align_left_wrap = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        # 1. Row 1 Headers (A1:M1)
+        headers = [
+            ("Ngày hạch toán", fill_h_info),
+            ("Ngày chứng từ", fill_h_info),
+            ("Số chứng từ", fill_h_info),
+            ("Diễn giải", fill_h_info),
+            ("TK đối ứng", fill_h_info),
+            ("Nợ ngoại tệ\n(Thu ngoại tệ)", fill_h_fcy),
+            ("Có ngoại tệ\n(Chi ngoại tệ)", fill_h_fcy),
+            ("LŨY KẾ\n(Ngoại tệ)", fill_h_fcy),
+            ("Tỷ giá TB\n(Tự động)", fill_h_rate),
+            ("ER\n(Tỷ giá BQGQ)", fill_h_rate),
+            ("Nợ nguyên tệ\n(Thu quy đổi VND)", fill_h_vnd),
+            ("Có nguyên tệ\n(Chi quy đổi VND)", fill_h_vnd),
+            ("LŨY KẾ\n(VND)", fill_h_vnd),
+        ]
+        ws.row_dimensions[1].height = 38
+        for col_i, (label, h_fill) in enumerate(headers, start=1):
+            c = ws.cell(1, col_i, label)
+            c.fill = h_fill
+            c.font = font_head
+            c.alignment = align_center_wrap
+            c.border = border_grid
+
+        # 2. Rows 2-4 Summary Block (100% coordinate-aligned with 112_{CCY})
+        open_fcy = 50.0
+        open_vnd = 1304000.0
+        if ccy != "USD" and pair_rows:
+            r0 = pair_rows[0]
+            tb0, ts0 = r0.get("transfer_buy"), r0.get("transfer_sell")
+            avg0 = (
+                (float(tb0) + float(ts0)) / 2.0
+                if isinstance(tb0, (int, float)) and isinstance(ts0, (int, float))
+                else float(tb0 or ts0 or 0.0)
+            )
+            if avg0 > 0:
+                open_vnd = float(round(open_fcy * avg0))
+
+        ws.cell(2, 4, "Số dư đầu kỳ")
+        ws.cell(2, 6, open_fcy)
+        ws.cell(2, 8, "=$F$2")
+        ws.cell(2, 11, open_vnd)
+        ws.cell(2, 13, "=$K$2")
+
+        ws.cell(3, 4, "Phát sinh")
+        ws.cell(3, 6, "=SUM(F5:F1004)")
+        ws.cell(3, 7, "=SUM(G5:G1004)")
+        ws.cell(3, 11, "=SUM(K5:K1004)")
+        ws.cell(3, 12, "=SUM(L5:L1004)")
+
+        ws.cell(4, 4, "Số dư cuối kỳ")
+        ws.cell(4, 6, "=F2+F3-G3")
+        ws.cell(4, 11, "=K2+K3-L3")
+
+        sum_purple_coords = {
+            (2, 8), (2, 13),
+            (3, 6), (3, 7), (3, 11), (3, 12),
+            (4, 6), (4, 11),
+        }
+        input_blue_coords = {(2, 6), (2, 11)}
+
+        for sr in (2, 3, 4):
+            ws.row_dimensions[sr].height = 22
+            for col_i in range(1, 14):
+                c = ws.cell(sr, col_i)
+                if (sr, col_i) in input_blue_coords:
+                    c.fill = fill_input_blue
+                    c.font = font_input_blue
+                    c.border = border_blue
+                elif (sr, col_i) in sum_purple_coords:
+                    c.fill = fill_sum_purple
+                    c.font = font_sum_val
+                    c.border = border_grid
+                elif col_i == 4:
+                    c.font = font_sum_lbl
+                    c.border = border_grid
+                else:
+                    c.font = font_body
+                    c.border = border_grid
+
+                if col_i in (6, 7, 8):
+                    c.number_format = fmt_fcy
+                elif col_i == 9:
+                    c.number_format = fmt_rate_2d
+                elif col_i == 10:
+                    c.number_format = er_fmt
+                elif col_i in (11, 12, 13):
+                    c.number_format = fmt_vnd
+
+        # 3. Dynamic Sample Transactions (from actual dates in {rateSheetName})
+        actual_dates: list[date] = []
+        for r in pair_rows:
+            d_str = r.get("date") or ""
+            if d_str:
+                try:
+                    actual_dates.append(datetime.strptime(d_str, "%Y-%m-%d").date())
+                except ValueError:
+                    pass
+        if not actual_dates:
+            fallback_d = date.today()
+            for candidate in (ctx.get("start"), ctx.get("end")):
+                if candidate:
+                    try:
+                        fallback_d = datetime.strptime(str(candidate), "%Y-%m-%d").date()
+                        break
+                    except ValueError:
+                        pass
+            actual_dates = [fallback_d]
+
+        def pick_date(frac: float) -> date:
+            idx = min(len(actual_dates) - 1, max(0, round((len(actual_dates) - 1) * frac)))
+            return actual_dates[idx]
+
+        d0 = pick_date(0.0)
+        d1 = pick_date(0.18)
+        d2 = pick_date(0.45)
+        d3 = pick_date(0.75)
+        d4 = pick_date(1.0)
+
+        # 14 realistic transactions covering: Thu KH 131, Chi phí/NCC 331 & 6427,
+        # Bán hết ngoại tệ về 0 (1121), và Thu lại đợt mới + Bán một phần cuối kỳ
+        sample_txs = [
+            (d0, d0, "BC-001", "Thu tiền khách hàng thanh toán HĐ xuất khẩu đợt 1", 131, 3381.00, 0.0),
+            (d0, d0, "BN-001", "Phí ngân hàng nhận tiền chuyển khoản quốc tế", 331, 0.0, 5.00),
+            (d0, d0, "BN-002", "Thuế GTGT phí dịch vụ ngân hàng quốc tế", 331, 0.0, 0.50),
+            (d0, d0, "BN-003", "Phí xử lý chứng từ thanh toán ngoại tệ", 6427, 0.0, 3.00),
+            (d1, d1, "BN-004", "Bán toàn bộ ngoại tệ chuyển sang TK VND (số dư về 0)", 1121, 0.0, 3422.50),
+            (d2, d2, "BC-002", "Thu tiền khách hàng nước ngoài thanh toán đợt 2", 131, 1123.00, 0.0),
+            (d2, d2, "BN-005", "Phí ngân hàng báo Có ngoại tệ đợt 2", 331, 0.0, 5.00),
+            (d2, d2, "BN-006", "Thuế GTGT phí báo Có ngoại tệ", 331, 0.0, 0.50),
+            (d2, d2, "BN-007", "Phí duy trì tài khoản ngoại tệ định kỳ", 6427, 0.0, 1.00),
+            (d3, d3, "BC-003", "Thu tiền khách hàng thanh toán lô hàng đợt 3", 131, 2450.00, 0.0),
+            (d3, d3, "BN-008", "Thanh toán công nợ nhà cung cấp dịch vụ nước ngoài", 331, 0.0, 510.00),
+            (d3, d3, "BN-009", "Phí điện SWIFT chuyển tiền thanh toán NCC", 6427, 0.0, 6.50),
+            (d4, d4, "BN-010", "Bán ngoại tệ chuyển sang TK thanh toán VND cuối kỳ", 1121, 0.0, 2900.00),
+            (d4, d4, "BN-011", "Phí sao kê & đối chiếu sổ phụ ngoại tệ cuối kỳ", 6427, 0.0, 10.00),
+        ]
+
+        # 4. Rows 5-1004 Formulas + Sample Values
+        rate_range_h = f"{sref}!$H$2:$H${last_rate_row}"
+        rate_range_a = f"{sref}!$A$2:$A${last_rate_row}"
+
+        for r in range(5, 5 + FORMULA_ROWS):
+            tx_idx = r - 5
+            if tx_idx < len(sample_txs):
+                dt_post, dt_doc, doc_no, desc, tk, f_in, g_out = sample_txs[tx_idx]
+                ws.cell(r, 1, dt_post)
+                ws.cell(r, 2, dt_doc)
+                ws.cell(r, 3, doc_no)
+                ws.cell(r, 4, desc)
+                ws.cell(r, 5, tk)
+                ws.cell(r, 6, f_in)
+                ws.cell(r, 7, g_out)
+
+            ws.cell(
+                r,
+                9,
+                f'=IF(A{r}="","",IFERROR(INDEX({rate_range_h},MATCH(INT(A{r}),{rate_range_a},0)),'
+                f'IFERROR(INDEX({rate_range_h},MATCH(INT(A{r}),{rate_range_a},1)),"Chưa có TG")))',
+            )
+            ws.cell(r, 11, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(N(F{r})=0,0,N(I{r})*F{r}))')
+            ws.cell(r, 12, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(N(G{r})=0,0,G{r}*N(J{r})))')
+
+            if r == 5:
+                ws.cell(r, 8, '=IF(AND(A5="",F5="",G5=""),"",H2+N(F5)-N(G5))')
+                ws.cell(r, 10, '=IF(AND(A5="",F5="",G5=""),"",IFERROR((N(K5)+M2)/(N(F5)+H2),0))')
+                ws.cell(r, 13, '=IF(AND(A5="",F5="",G5=""),"",M2+N(K5)-N(L5))')
+            else:
+                ws.cell(r, 8, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",H{r-1}+N(F{r})-N(G{r}))')
+                ws.cell(
+                    r,
+                    10,
+                    f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(AND(N(F{r})>0,H{r}<>0),(M{r-1}+N(K{r}))/H{r},J{r-1}))',
+                )
+                ws.cell(r, 13, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",M{r-1}+N(K{r})-N(L{r}))')
+
+            for col_i in range(1, 14):
+                c = ws.cell(r, col_i)
+                if r == 5 and col_i >= 8:
+                    c.fill = fill_row5_yellow
+                    c.font = font_row5
+                    c.border = border_orange
+                elif r == 6 and col_i >= 8:
+                    c.fill = fill_row6_green
+                    c.font = font_row6
+                    c.border = border_green
+                else:
+                    c.font = font_body
+                    c.border = border_grid
+
+                if col_i in (1, 2):
+                    c.number_format = fmt_date
+                    c.alignment = align_center
+                elif col_i in (3, 5):
+                    c.alignment = align_center
+                elif col_i in (6, 7, 8):
+                    c.number_format = fmt_fcy
+                elif col_i == 9:
+                    c.number_format = fmt_rate_2d
+                elif col_i == 10:
+                    c.number_format = er_fmt
+                elif col_i in (11, 12, 13):
+                    c.number_format = fmt_vnd
+
+        ws.row_dimensions[5].height = 22
+        ws.row_dimensions[6].height = 22
+
+        # Conditional formatting for "Chưa có TG" on I5:I1004
+        ws.conditional_formatting.add(
+            f"I5:I{4 + FORMULA_ROWS}",
+            CellIsRule(
+                operator="equal",
+                formula=['"Chưa có TG"'],
+                stopIfTrue=True,
+                fill=PatternFill("solid", start_color="FEE2E2", end_color="FEE2E2"),
+                font=font_warn_red,
+            ),
+        )
+
+        # 5. Mapping Guide Panel at O1:Q31 (4 sections, exact 31 rows)
+        ws.merge_cells("O1:Q1")
+        for col_i in (15, 16, 17):
+            tc = ws.cell(1, col_i)
+            tc.fill = fill_guide_title
+            tc.font = font_guide_title
+            tc.alignment = align_center_wrap
+            tc.border = border_grid
+        ws.cell(1, 15, "HƯỚNG DẪN MAPPING")
+
+        guide_rows: list[dict] = [
+            {"section": "1. QUY TRÌNH THỰC HIỆN (4 BƯỚC)"},
+            {
+                "o": "Bước 1",
+                "p": f"Mở sheet '{ledger_name}'",
+                "q": "Sheet làm việc đã thiết lập sẵn 1.000 dòng công thức (dòng 5 → 1004). Sheet 'Mẫu' dùng để đối chiếu cách hạch toán.",
+            },
+            {
+                "o": "Bước 2",
+                "p": "Nhập Số dư đầu kỳ (F2, K2)",
+                "q": "Nhập Số dư đầu kỳ Ngoại tệ tại ô F2 và VND tại ô K2 (2 ô màu xanh dương). Giữ nguyên công thức tự động tại H2, M2.",
+            },
+            {
+                "o": "Bước 3",
+                "p": "Dán dữ liệu vào A5:G...",
+                "q": "Sao chép 7 cột (A → G) từ sổ chi tiết 1122 và dán giá trị (Paste Values: Ctrl+Shift+V / Cmd+Shift+V) bắt đầu từ dòng 5.",
+            },
+            {
+                "o": "Bước 4",
+                "p": "Đối chiếu số liệu kiểm tra",
+                "q": "Kiểm tra: (1) Cột I hiển thị đầy đủ tỷ giá; (2) Ô F4 khớp lũy kế cột H dòng cuối và sao kê; (3) Ô K4 khớp lũy kế cột M dòng cuối.",
+            },
+            {"section": "2. QUY ƯỚC MÀU SẮC TRÊN SỔ"},
+            {
+                "o": "Xanh dương",
+                "p": "Ô nhập Số dư đầu kỳ (F2, K2)",
+                "q": "Vùng nhập liệu Số dư đầu kỳ (F2: Ngoại tệ, K2: VND).",
+                "swatch": (fill_input_blue, font_input_blue, border_blue),
+            },
+            {
+                "o": "Tím nhạt",
+                "p": "Chỉ tiêu tổng hợp (Dòng 2–4)",
+                "q": "Công thức tự động tính Số dư đầu kỳ (H2, M2), Phát sinh (F3, G3, K3, L3) và Số dư cuối kỳ (F4, K4).",
+                "swatch": (fill_sum_purple, font_sum_val, border_grid),
+            },
+            {
+                "o": "Vàng (viền cam)",
+                "p": "Dòng công thức đầu (H5:M5)",
+                "q": "Liên kết trực tiếp với Số dư đầu kỳ dòng 2 (H2, M2) — không sao chép công thức dòng 5 xuống các dòng dưới.",
+                "swatch": (fill_row5_yellow, font_row5, border_orange),
+            },
+            {
+                "o": "Xanh lá",
+                "p": "Dòng công thức lặp (H6:M6)",
+                "q": "Công thức chuẩn nối lũy kế dòng liền trước — khi phát sinh trên 1.000 dòng, sao chép tiếp từ dòng 6 hoặc dòng cuối.",
+                "swatch": (fill_row6_green, font_row6, border_green),
+            },
+            {
+                "o": "Đỏ nhạt",
+                "p": "Cảnh báo 'Chưa có TG'",
+                "q": f"Ngày tại cột A chưa đúng định dạng Date hoặc nằm ngoài phạm vi ngày của sheet '{rate_name}'.",
+                "swatch": (fill_warn_red, font_warn_red, border_grid),
+            },
+            {"section": "3. CẤU TRÚC DỮ LIỆU & CÔNG THỨC (CỘT A → M)"},
+            {
+                "o": "Cột A",
+                "p": "Ngày hạch toán [Dữ liệu]",
+                "q": "Khóa tra cứu tỷ giá; bắt buộc định dạng Ngày Excel (dd/mm/yyyy), không để định dạng văn bản (Text).",
+            },
+            {
+                "o": "Cột B",
+                "p": "Ngày chứng từ [Dữ liệu]",
+                "q": "Ngày ghi trên giấy báo Có, giấy báo Nợ hoặc sao kê ngân hàng.",
+            },
+            {
+                "o": "Cột C",
+                "p": "Số chứng từ [Dữ liệu]",
+                "q": "Số hiệu chứng từ hoặc mã tham chiếu giao dịch để đối chiếu hồ sơ.",
+            },
+            {
+                "o": "Cột D",
+                "p": "Diễn giải [Dữ liệu]",
+                "q": "Nội dung nghiệp vụ kinh tế phát sinh (thu tiền khách hàng, thanh toán nhà cung cấp, phí ngân hàng, bán ngoại tệ...).",
+            },
+            {
+                "o": "Cột E",
+                "p": "TK đối ứng [Dữ liệu]",
+                "q": "Tài khoản kế toán đối ứng (131: phải thu KH, 331: phải trả NCC, 6427: phí dịch vụ NH, 1121: tiền gửi VND).",
+            },
+            {
+                "o": "Cột F",
+                "p": "Nợ ngoại tệ — Thu [Dữ liệu]",
+                "q": "Giá trị ngoại tệ thu vào tài khoản (để 0 hoặc bỏ trống đối với nghiệp vụ chi).",
+            },
+            {
+                "o": "Cột G",
+                "p": "Có ngoại tệ — Chi [Dữ liệu]",
+                "q": "Giá trị ngoại tệ chi ra khỏi tài khoản (để 0 hoặc bỏ trống đối với nghiệp vụ thu).",
+            },
+            {
+                "o": "Cột H",
+                "p": "Lũy kế Ngoại tệ [Công thức]",
+                "q": "Số dư ngoại tệ sau từng nghiệp vụ = Lũy kế dòng trước + Phát sinh Nợ (F) - Phát sinh Có (G).",
+            },
+            {
+                "o": "Cột I",
+                "p": "Tỷ giá TB [Tự động]",
+                "q": f"Tự động tra cứu tỷ giá trung bình tại cột H sheet '{rate_name}' theo ngày cột A (lùi ngày làm việc gần nhất nếu trùng ngày nghỉ).",
+            },
+            {
+                "o": "Cột J",
+                "p": "ER — Tỷ giá BQGQ [Công thức]",
+                "q": "Tỷ giá xuất bình quân gia quyền di động: tính lại khi phát sinh Thu (F > 0), giữ nguyên tỷ giá bình quân trước đó khi phát sinh Chi.",
+            },
+            {
+                "o": "Cột K",
+                "p": "Nợ nguyên tệ — Thu VND [Công thức]",
+                "q": "Giá trị quy đổi VND chiều thu = Nợ ngoại tệ (F) × Tỷ giá trung bình ngày giao dịch (I).",
+            },
+            {
+                "o": "Cột L",
+                "p": "Có nguyên tệ — Chi VND [Công thức]",
+                "q": "Giá trị quy đổi VND chiều chi = Có ngoại tệ (G) × Tỷ giá xuất bình quân gia quyền ER (J).",
+            },
+            {
+                "o": "Cột M",
+                "p": "Lũy kế VND [Công thức]",
+                "q": "Số dư quy đổi VND sau từng nghiệp vụ = Lũy kế VND dòng trước + Phát sinh Nợ VND (K) - Phát sinh Có VND (L).",
+            },
+            {"section": "4. LƯU Ý KIỂM SOÁT SAI SÓT"},
+            {
+                "o": "Lưu ý 1",
+                "p": "Cột I báo 'Chưa có TG'",
+                "q": f"Kiểm tra định dạng Ngày Excel tại cột A (loại bỏ ký tự nháy đơn đầu ô nếu có) và phạm vi ngày của sheet '{rate_name}'.",
+            },
+            {
+                "o": "Lưu ý 2",
+                "p": "Sao chép mở rộng dòng công thức",
+                "q": "Không kéo công thức từ dòng 5 (màu vàng). Khi cần mở rộng trên 1.000 dòng, chỉ sao chép tiếp từ dòng 6 (xanh lá) hoặc dòng cuối.",
+            },
+            {
+                "o": "Lưu ý 3",
+                "p": "Vị trí nhập Số dư đầu kỳ VND",
+                "q": f"Trên sheet '{ledger_name}', Số dư đầu kỳ VND nhập tại ô K2; giữ nguyên công thức =$K$2 tại ô M2 để tổng hợp đúng tại K4.",
+            },
+            {
+                "o": "Lưu ý 4",
+                "p": "Bảo toàn định dạng khi dán",
+                "q": "Luôn sử dụng Paste Values (Ctrl+Shift+V / Cmd+Shift+V) khi dán dữ liệu vào A5:G... để giữ nguyên khung bảng và định dạng ngày.",
+            },
+        ]
+
+        for offset, item in enumerate(guide_rows, start=2):
+            if "section" in item:
+                ws.merge_cells(f"O{offset}:Q{offset}")
+                for col_i in (15, 16, 17):
+                    sc = ws.cell(offset, col_i)
+                    sc.fill = fill_guide_sec
+                    sc.font = font_guide_sec
+                    sc.alignment = align_left_wrap
+                    sc.border = border_grid
+                ws.cell(offset, 15, item["section"])
+                if offset >= 7:
+                    ws.row_dimensions[offset].height = 22
+            else:
+                co = ws.cell(offset, 15, item["o"])
+                cp = ws.cell(offset, 16, item["p"])
+                cq = ws.cell(offset, 17, item["q"])
+
+                if "swatch" in item:
+                    sw_fill, sw_font, sw_border = item["swatch"]
+                    co.fill = sw_fill
+                    co.font = sw_font
+                    co.border = sw_border
+                else:
+                    co.fill = fill_paste_tint
+                    co.font = font_guide_key
+                    co.border = border_grid
+                co.alignment = align_center_wrap
+
+                cp.font = font_guide_name
+                cp.alignment = align_left_wrap
+                cp.border = border_grid
+
+                cq.font = font_guide_desc
+                cq.alignment = align_left_wrap
+                cq.border = border_grid
+
+                if offset >= 7:
+                    ws.row_dimensions[offset].height = 34 if len(item["q"]) > 115 else 26
+
+        ws.freeze_panes = "F5"
 
 
 def main():

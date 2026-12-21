@@ -31,7 +31,7 @@ jobs:
 
       - name: Build FX-Harvest.exe
         run: |
-          pyinstaller --noconfirm --onefile --noconsole --name "FX-Harvest" --add-data "fx_app;fx_app" --add-data "version.json;." --hidden-import openpyxl --hidden-import requests --hidden-import fx_app.server --hidden-import fx_app.scrapers launcher.py
+          pyinstaller --noconfirm --onefile --noconsole --name "FX-Harvest" --add-data "fx_app;fx_app" --add-data "version.json;." --hidden-import openpyxl --hidden-import requests --hidden-import tkinter --hidden-import fx_app.server --hidden-import fx_app.scrapers launcher.py
 
       - name: Upload FX-Harvest.exe to GitHub Release
         uses: softprops/action-gh-release@v2

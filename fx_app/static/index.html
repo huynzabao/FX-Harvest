@@ -3,42 +3,50 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Tra cứu Tỷ giá &amp; Xuất Sổ Ngoại tệ</title>
+  <title>Tra cứu Tỷ giá Ngoại tệ</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="app.css?v=3" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f1e36'/><path d='M7 22l6-7 4 3 8-10' stroke='%2322c55e' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="stylesheet" href="app.css?v=5" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563eb'/><text x='16' y='21' font-family='sans-serif' font-size='13' font-weight='700' text-anchor='middle' fill='white'>FX</text></svg>" />
 </head>
 <body>
-  <!-- 1. HEADER BAR -->
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M4 17l5-6 4 3 7-8" /><path d="M16 6h4v4" /></svg>
-        </div>
-        <h1>Tra cứu Tỷ giá &amp; Xuất Sổ Ngoại tệ</h1>
+  <div class="bg-blobs" aria-hidden="true">
+    <div class="blob blob-1"></div>
+    <div class="blob blob-2"></div>
+    <div class="blob blob-3"></div>
+  </div>
+
+  <!-- STARTUP SPLASH -->
+  <div class="boot-splash" id="bootSplash" role="status" aria-live="polite">
+    <div class="boot-card glass-strong">
+      <span class="spinner" aria-hidden="true"></span>
+      <div class="boot-text">
+        <strong>Đang khởi động…</strong>
+        <span>Đang chuẩn bị dữ liệu ngân hàng</span>
       </div>
+    </div>
+  </div>
+
+  <!-- 1. HEADER BAR -->
+  <div class="topbar-wrap">
+    <header class="topbar glass">
+      <h1>Tra cứu Tỷ giá Ngoại tệ</h1>
       <div class="top-actions">
         <button type="button" class="btn btn-primary" id="fetchBtn">
-          <span class="btn-ico" aria-hidden="true">
-            <svg class="ico-dl" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 20h16" /></svg>
-            <svg class="ico-spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-6.2-8.56" /></svg>
-          </span>
+          <span class="spinner" aria-hidden="true"></span>
           <span id="fetchBtnLabel">Tải dữ liệu tỷ giá</span>
         </button>
         <button type="button" class="btn btn-export" id="exportBtn" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h5" /></svg>
-          <span>Xuất sổ Excel (.xlsx)</span>
+          Xuất Excel
         </button>
       </div>
-    </div>
-  </header>
+    </header>
+  </div>
 
   <main class="container page">
     <!-- 2. FILTER & SELECTION CARD -->
-    <section class="card filter-card" aria-label="Bộ lọc tra cứu">
+    <section class="card glass filter-card" aria-label="Bộ lọc tra cứu">
       <div class="filter-row">
         <div class="filter-label-wrap">
           <span class="filter-label">Ngân hàng <span class="count-badge" id="bankCount">1</span></span>
@@ -48,7 +56,9 @@
       </div>
 
       <div class="filter-row">
-        <span class="filter-label">Khoảng thời gian</span>
+        <div class="filter-label-wrap">
+          <span class="filter-label">Khoảng thời gian</span>
+        </div>
         <div class="date-controls">
           <label class="date-field" for="startDate">
             <span>Từ ngày</span>
@@ -60,11 +70,14 @@
             <input type="date" id="endDate" />
           </label>
           <div class="quick-ranges" id="quickRanges" role="group" aria-label="Chọn nhanh theo quý">
-            <button type="button" class="pill-btn" data-range="year">Cả năm</button>
-            <button type="button" class="pill-btn" data-range="q1">Q1</button>
-            <button type="button" class="pill-btn" data-range="q2">Q2</button>
-            <button type="button" class="pill-btn" data-range="q3">Q3</button>
-            <button type="button" class="pill-btn" data-range="q4">Q4</button>
+            <button type="button" class="pill pill-btn" data-range="year">Cả năm</button>
+            <button type="button" class="pill pill-btn" data-range="q1">Q1</button>
+            <button type="button" class="pill pill-btn" data-range="q2">Q2</button>
+            <button type="button" class="pill pill-btn" data-range="q3">Q3</button>
+            <button type="button" class="pill pill-btn" data-range="q4">Q4</button>
+          </div>
+          <div class="eta-badge" id="etaBadge" aria-live="polite" title="Thời gian ước tính cho dữ liệu mới; nhanh hơn khi ngày đã có trong bộ nhớ đệm">
+            <span id="etaText">Dự kiến tải: ~4 giây</span>
           </div>
         </div>
       </div>
@@ -90,13 +103,10 @@
     <section class="kpi-strip" id="kpiStrip" aria-label="Tóm tắt tỷ giá"></section>
 
     <!-- 4. FULL-WIDTH CHART & RATE TABLE -->
-    <section class="card data-card" id="dataCard">
+    <section class="card glass-strong data-card" id="dataCard">
       <div class="empty-state" id="emptyState">
-        <div class="empty-ico" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M3 3v18h18" /><path d="M7 15l4-4 3 3 6-7" /></svg>
-        </div>
         <h2>Chưa có dữ liệu tỷ giá</h2>
-        <p class="muted">Chọn ngân hàng và khoảng thời gian ở trên, sau đó bấm <b>Tải dữ liệu tỷ giá</b> để xem biểu đồ và xuất sổ kế toán Excel.</p>
+        <p>Chọn ngân hàng, khoảng thời gian rồi bấm <b>Tải dữ liệu tỷ giá</b>.</p>
       </div>
 
       <div class="data-content hidden" id="dataContent">
@@ -139,6 +149,6 @@
   <div class="tooltip" id="tooltip"></div>
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
