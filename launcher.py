@@ -1,9 +1,12 @@
 """Single-click desktop entrypoint for FX Harvest (Windows .exe & macOS .app)."""
 from __future__ import annotations
 
+import csv
 import io
+import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -157,23 +160,94 @@ from fx_app import server  # noqa: E402
 
 HOST = server.HOST
 PORT = server.PORT
-URL = f"http://{HOST}:{PORT}"
-HEALTH_URL = f"{URL}/api/health"
+APP_VERSION = server.APP_VERSION
 
 
-def is_server_running(timeout: float = 1.0) -> bool:
-    """Return True if FX Harvest is already serving on 127.0.0.1:8765."""
+def probe_server(port: int = PORT, timeout: float = 0.8) -> tuple[bool, str | None]:
+    """Return (is_listening, version_or_none) for 127.0.0.1:port."""
+    health_url = f"http://{HOST}:{port}/api/health"
     try:
-        with urllib.request.urlopen(HEALTH_URL, timeout=timeout) as resp:
+        with urllib.request.urlopen(health_url, timeout=timeout) as resp:
             if resp.status == 200:
-                return True
+                raw = resp.read().decode("utf-8", errors="replace")
+                try:
+                    data = json.loads(raw)
+                    ver = data.get("version")
+                    return True, (str(ver) if ver else None)
+                except Exception:
+                    return True, None
     except Exception:
         pass
     try:
-        with socket.create_connection((HOST, PORT), timeout=min(timeout, 0.5)):
-            return True
+        with socket.create_connection((HOST, port), timeout=min(timeout, 0.4)):
+            return True, None
     except OSError:
-        return False
+        return False, None
+
+
+def stop_stale_server(port: int = PORT) -> None:
+    """Stop an older FX Harvest background process holding `port` before starting the new version."""
+    shutdown_url = f"http://{HOST}:{port}/api/shutdown"
+    try:
+        req = urllib.request.Request(shutdown_url, data=b"{}", method="POST")
+        with urllib.request.urlopen(req, timeout=0.8):
+            pass
+    except Exception:
+        pass
+
+    for _ in range(5):
+        if not probe_server(port, timeout=0.3)[0]:
+            return
+        time.sleep(0.1)
+
+    protected_pids = {os.getpid(), os.getppid()}
+    if sys.platform == "win32":
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            out = subprocess.check_output(
+                ["tasklist", "/FI", "IMAGENAME eq FX-Harvest.exe", "/FO", "CSV", "/NH"],
+                creationflags=flags,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            for row in csv.reader(io.StringIO(out)):
+                if len(row) >= 2 and row[1].isdigit():
+                    pid = int(row[1])
+                    if pid not in protected_pids:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/F"],
+                            creationflags=flags,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=3,
+                        )
+        except Exception:
+            pass
+    else:
+        try:
+            out = subprocess.check_output(
+                ["pgrep", "-f", "FX-Harvest|fx_app/server.py"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            for line in out.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    pid = int(line)
+                    if pid not in protected_pids:
+                        try:
+                            os.kill(pid, signal.SIGTERM)
+                        except OSError:
+                            pass
+        except Exception:
+            pass
+
+    for _ in range(15):
+        if not probe_server(port, timeout=0.25)[0]:
+            return
+        time.sleep(0.1)
 
 
 def _find_browser_exe() -> str | None:
@@ -232,38 +306,59 @@ def open_app_window(url: str) -> None:
 def main() -> int:
     no_browser = "--no-browser" in sys.argv
 
-    # Single-instance check: already running -> focus/open URL and exit cleanly
-    if is_server_running(timeout=0.8):
+    # Single-instance & version check:
+    # - Same APP_VERSION running -> open existing URL immediately.
+    # - Older version (e.g. v1.1.0 without version tag) running -> stop stale server and upgrade cleanly.
+    listening, running_ver = probe_server(PORT, timeout=0.8)
+    if listening and running_ver == APP_VERSION:
         _SPLASH.step("Đang mở cửa sổ ứng dụng…", 1.0)
         if not no_browser:
-            open_app_window(URL)
+            open_app_window(f"http://{HOST}:{PORT}/?v={APP_VERSION}")
         _SPLASH.close()
         return 0
 
-    try:
-        srv = ThreadingHTTPServer((HOST, PORT), server.Handler)
-    except OSError:
-        # Race condition on simultaneous double-click
+    if listening and running_ver != APP_VERSION:
+        _SPLASH.step("Đang cập nhật tiến trình phiên bản mới…", 0.76)
+        stop_stale_server(PORT)
+
+    srv = None
+    bound_port = PORT
+    for cand_port in range(PORT, PORT + 20):
+        c_listen, c_ver = probe_server(cand_port, timeout=0.3)
+        if c_listen and c_ver == APP_VERSION:
+            if not no_browser:
+                open_app_window(f"http://{HOST}:{cand_port}/?v={APP_VERSION}")
+            _SPLASH.close()
+            return 0
+        try:
+            srv = ThreadingHTTPServer((HOST, cand_port), server.Handler)
+            bound_port = cand_port
+            break
+        except OSError:
+            continue
+
+    if srv is None:
         if not no_browser:
-            open_app_window(URL)
+            open_app_window(f"http://{HOST}:{PORT}/?v={APP_VERSION}")
         _SPLASH.close()
         return 0
 
+    active_url = f"http://{HOST}:{bound_port}/?v={APP_VERSION}"
     srv.daemon_threads = True
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
 
-    _SPLASH.step("Đang khởi chạy máy chủ cục bộ…", 0.85)
-    # Wait briefly until health endpoint responds before opening app window
-    for i in range(50):
+    _SPLASH.step("Đang khởi chạy máy chủ cục bộ…", 0.88)
+    for _ in range(50):
         _SPLASH.pump()
-        if is_server_running(timeout=0.5):
+        ok, ver = probe_server(bound_port, timeout=0.4)
+        if ok and ver == APP_VERSION:
             break
         time.sleep(0.1)
 
     _SPLASH.step("Sẵn sàng! Đang mở giao diện…", 1.0)
     if not no_browser:
-        open_app_window(URL)
+        open_app_window(active_url)
         time.sleep(0.2)
     _SPLASH.close()
 

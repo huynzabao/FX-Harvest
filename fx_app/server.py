@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import mimetypes
+import os
 import re
 import sys
 import threading
@@ -33,6 +34,23 @@ def _app_dir() -> Path:
     return Path(__file__).parent
 
 
+def _load_version() -> str:
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "version.json")
+    candidates.append(Path(__file__).resolve().parent.parent / "version.json")
+    for p in candidates:
+        try:
+            if p.is_file():
+                v = str(json.loads(p.read_text("utf-8")).get("version") or "").strip()
+                if v:
+                    return v
+        except Exception:
+            pass
+    return "1.2.0"
+
+
+APP_VERSION = _load_version()
 STATIC = _app_dir() / "static"
 HOST, PORT = "127.0.0.1", 8765
 MAX_DAYS = 800
@@ -117,7 +135,15 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/scrape":
             return self._scrape(parse_qs(u.query))
         if u.path == "/api/health":
-            return self._json({"ok": True, "today": date.today().isoformat()})
+            return self._json(
+                {
+                    "ok": True,
+                    "app": "fx-harvest",
+                    "version": APP_VERSION,
+                    "pid": os.getpid(),
+                    "today": date.today().isoformat(),
+                }
+            )
         self.send_error(404)
 
     def do_POST(self):
@@ -128,6 +154,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._export(json.loads(raw or b"{}"))
         if u.path == "/api/cache/clear":
             return self._json({"removed": scrapers.clear_cache()})
+        if u.path == "/api/shutdown":
+            if self.client_address[0] in ("127.0.0.1", "::1"):
+                self._json({"ok": True, "shutting_down": True, "version": APP_VERSION})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+            self.send_error(403)
+            return
         self.send_error(404)
 
     # ------------------------------------------------------------- scrape --
