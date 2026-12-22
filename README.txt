@@ -30,20 +30,4 @@ FX Harvest (v1.3.0) — Công cụ Tải Tỷ giá Tự động & Xuất Sổ Ng
      trên thông báo lỗi).
    - Hỗ trợ đính kèm ảnh chụp màn hình tối đa 5 MB (chọn tệp, kéo thả, hoặc
      nhấn Ctrl+V / Cmd+V để dán ảnh vừa chụp).
-   - Gửi trực tiếp qua Microsoft Outlook (tự tạo email nháp kèm ảnh) hoặc
-     Microsoft Teams (chat trực tiếp hoặc kênh Teams qua Webhook).
-
-5. Cấu hình riêng khi triển khai nội bộ (không đưa lên GitHub)
-   - Nếu muốn đổi email nhận báo lỗi sang email công ty hoặc gắn Teams Webhook
-     URL nội bộ, sao chép `config.example.json` thành `config.json` và đặt ngay
-     cạnh `FX-Harvest.exe` (Windows) hoặc cạnh `FX-Harvest.app` (macOS):
-       {
-         "support_email": "",
-         "teams_webhook_url": "https://..."
-       }
-   - File `config.json` đã được chặn sẵn trong `.gitignore` nên không bị đẩy
-     lên GitHub.
-
-6. Chạy từ mã nguồn (Dành cho bộ phận kỹ thuật)
-   - Cài thư viện: `pip install -r requirements.txt`
-   - Khởi chạy:    `python3 launcher.py` (hoặc `python3 fx_app/server.py`)
+   - Gửi trực tiếp qua Microsoft Outlook hoặc Microsoft Teams.
