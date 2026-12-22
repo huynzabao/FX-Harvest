@@ -41,6 +41,12 @@
     loading: false,
     es: null,
     fetchStartMs: 0,
+    lastError: "",
+    appVersion: "1.3.0",
+    fbKind: "bug",
+    fbImage: null,
+    fbSending: false,
+    fbHasWebhook: false,
   };
 
   function fmtDuration(sec) {
@@ -106,13 +112,28 @@
     setTimeout(() => sp.remove(), 280);
   }
 
-  function toast(msg, kind = "") {
+  function toast(msg, kind = "", opts = {}) {
+    if (kind === "err" && msg) S.lastError = String(msg);
     const el = document.createElement("div");
     el.className = `toast ${kind}`;
-    el.textContent = msg;
+    const span = document.createElement("span");
+    span.textContent = msg;
+    el.appendChild(span);
+    if (kind === "err" && opts.reportable !== false) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-act";
+      btn.textContent = "Báo lỗi";
+      btn.addEventListener("click", () => {
+        el.remove();
+        openFeedbackModal("bug");
+      });
+      el.appendChild(btn);
+    }
     $("#toasts").appendChild(el);
-    setTimeout(() => { el.style.opacity = "0"; el.style.transition = ".25s"; }, 3400);
-    setTimeout(() => el.remove(), 3700);
+    const ttl = kind === "err" ? 5200 : 3400;
+    setTimeout(() => { el.style.opacity = "0"; el.style.transition = ".25s"; }, ttl);
+    setTimeout(() => el.remove(), ttl + 300);
   }
 
   function savePrefs() {
@@ -855,10 +876,348 @@
     }, 150);
   });
 
+  // --------------------------------------------------- feedback & bug report --
+  const MAX_IMG_BYTES = 5 * 1024 * 1024;
+  const ALLOWED_IMG_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+  const FB_SENDER_KEY = "fxharvest_fb_sender:v1";
+
+  function buildFeedbackContext() {
+    const banks = S.selectedBanks.map((id) => getBank(id).name).join(", ") || "Chưa chọn";
+    const currencies = S.selectedCurrencies.join(", ") || "Chưa chọn";
+    const start = $("#startDate")?.value || "";
+    const end = $("#endDate")?.value || start;
+    const ua = navigator.userAgent || "";
+    const osLabel = /Win/i.test(ua) ? "Windows" : /Mac/i.test(ua) ? "macOS" : /Linux/i.test(ua) ? "Linux" : "Trình duyệt";
+    return {
+      version: S.appVersion || "1.3.0",
+      platform: osLabel,
+      banks,
+      currencies,
+      start,
+      end,
+      lastError: S.lastError || "",
+      timestamp: new Date().toLocaleString("vi-VN"),
+    };
+  }
+
+  function renderFeedbackContext() {
+    // Đính kèm ngữ cảnh âm thầm trong payload gửi đi, không hiển thị trên giao diện
+    const el = $("#fbContext");
+    if (el) el.innerHTML = "";
+  }
+
+  function setFeedbackKind(kind) {
+    S.fbKind = kind === "idea" ? "idea" : "bug";
+    $$("#fbKindSeg button").forEach((b) => {
+      const act = b.dataset.kind === S.fbKind;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", String(act));
+    });
+    $("#fbMessage").placeholder = S.fbKind === "bug"
+      ? "Mô tả ngắn vấn đề gặp phải, hoặc dán trực tiếp ảnh chụp màn hình lỗi bên dưới (Ctrl+V)..."
+      : "Chia sẻ tính năng bạn muốn bổ sung hoặc điểm cần cải thiện...";
+  }
+
+  function showImgAlert(msg) {
+    const al = $("#fbImgAlert");
+    if (!msg) {
+      al.classList.add("hidden");
+      al.textContent = "";
+      return;
+    }
+    al.textContent = msg;
+    al.classList.remove("hidden");
+  }
+
+  function clearFeedbackImage() {
+    S.fbImage = null;
+    $("#fbFileInput").value = "";
+    $("#fbPreview").classList.add("hidden");
+    $("#fbDropPrompt").classList.remove("hidden");
+    $("#fbPreviewImg").removeAttribute("src");
+    showImgAlert("");
+  }
+
+  function makeThumbAndBlob(dataUrl) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 720;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          const thumbDataUrl = canvas.toDataURL("image/jpeg", 0.66);
+          canvas.toBlob((pngBlob) => resolve({ thumbDataUrl, pngBlob }), "image/png");
+        } catch {
+          resolve({ thumbDataUrl: "", pngBlob: null });
+        }
+      };
+      img.onerror = () => resolve({ thumbDataUrl: "", pngBlob: null });
+      img.src = dataUrl;
+    });
+  }
+
+  async function handleFeedbackFile(file) {
+    if (!file) return;
+    if (!ALLOWED_IMG_TYPES.includes(file.type)) {
+      clearFeedbackImage();
+      showImgAlert("Chỉ hỗ trợ tệp ảnh PNG, JPG, WebP hoặc GIF.");
+      return;
+    }
+    if (file.size > MAX_IMG_BYTES) {
+      const mb = (file.size / (1024 * 1024)).toFixed(2).replace(".", ",");
+      clearFeedbackImage();
+      showImgAlert(`Ảnh vượt quá giới hạn 5 MB (${mb} MB). Vui lòng cắt nhỏ vùng lỗi hoặc chọn ảnh dưới 5 MB.`);
+      return;
+    }
+    showImgAlert("");
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Không đọc được tệp ảnh"));
+      reader.readAsDataURL(file);
+    }).catch(() => "");
+    if (!dataUrl) {
+      showImgAlert("Không đọc được tệp ảnh đã chọn.");
+      return;
+    }
+    const { thumbDataUrl, pngBlob } = await makeThumbAndBlob(dataUrl);
+    const fname = file.name && file.name !== "image.png"
+      ? file.name
+      : `anh-chup-man-hinh-${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
+    S.fbImage = { name: fname, size: file.size, type: file.type, dataUrl, thumbDataUrl, pngBlob };
+    $("#fbPreviewImg").src = dataUrl;
+    $("#fbPreviewName").textContent = fname;
+    $("#fbPreviewSize").textContent = `${(file.size / (1024 * 1024)).toFixed(2).replace(".", ",")} MB / 5 MB`;
+    $("#fbDropPrompt").classList.add("hidden");
+    $("#fbPreview").classList.remove("hidden");
+  }
+
+  async function loadFeedbackConfig() {
+    try {
+      const res = await fetch("/api/feedback/config");
+      if (!res.ok) return;
+      const cfg = await res.json();
+      $("#fbCfgEmail").value = cfg.support_email || "";
+      S.fbHasWebhook = !!cfg.has_teams_webhook;
+      $("#fbCfgWebhook").value = "";
+      $("#fbCfgWebhookHint").textContent = cfg.has_teams_webhook
+        ? `Đã cấu hình Webhook (${cfg.teams_webhook_masked}). Để trống để giữ nguyên.`
+        : "Bỏ trống để mở nhanh cửa sổ chat Microsoft Teams.";
+    } catch {
+      // ignore offline
+    }
+  }
+
+  function openFeedbackModal(kind = "bug") {
+    setFeedbackKind(kind);
+    const savedSender = localStorage.getItem(FB_SENDER_KEY) || "";
+    if (!$("#fbSender").value && savedSender) $("#fbSender").value = savedSender;
+    renderFeedbackContext();
+    loadFeedbackConfig();
+    $("#feedbackModal").classList.remove("hidden");
+    setTimeout(() => $("#fbMessage").focus(), 40);
+  }
+
+  function closeFeedbackModal() {
+    $("#feedbackModal").classList.add("hidden");
+  }
+
+  function setFeedbackSending(channel, on) {
+    S.fbSending = on;
+    $("#fbOutlookBtn").disabled = on;
+    $("#fbTeamsBtn").disabled = on;
+    $("#fbOutlookBtn").classList.toggle("is-loading", on && channel === "outlook");
+    $("#fbTeamsBtn").classList.toggle("is-loading", on && channel === "teams");
+  }
+
+  async function submitFeedback(channel) {
+    if (S.fbSending) return;
+    const message = $("#fbMessage").value.trim();
+    const sender = $("#fbSender").value.trim();
+    if (!message && !S.fbImage) {
+      toast("Vui lòng nhập mô tả ngắn hoặc đính kèm ảnh chụp màn hình", "err", { reportable: false });
+      $("#fbMessage").focus();
+      return;
+    }
+    localStorage.setItem(FB_SENDER_KEY, sender);
+    const payload = {
+      kind: S.fbKind,
+      sender,
+      message,
+      context: buildFeedbackContext(),
+      image: S.fbImage
+        ? {
+            name: S.fbImage.name,
+            dataUrl: S.fbImage.dataUrl,
+            thumbDataUrl: S.fbImage.thumbDataUrl,
+          }
+        : null,
+    };
+
+    setFeedbackSending(channel, true);
+    try {
+      const res = await fetch(`/api/feedback/${channel}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 413) showImgAlert(data.error || "Ảnh vượt quá giới hạn 5 MB.");
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+
+      if (channel === "outlook") {
+        if (data.opened) {
+          toast("Đã mở email nháp trên Outlook (kèm ảnh & thông tin lỗi) — bấm Send để gửi", "ok");
+        } else {
+          const a = document.createElement("a");
+          a.href = data.downloadUrl;
+          a.download = data.filename || "FXHarvest_baoloi.eml";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          toast("Đã tải tệp email báo lỗi (.eml) — mở bằng Outlook để gửi", "ok");
+        }
+        $("#fbMessage").value = "";
+        clearFeedbackImage();
+        closeFeedbackModal();
+      } else {
+        if (data.mode === "webhook") {
+          toast("Đã gửi báo cáo trực tiếp vào kênh Microsoft Teams", "ok");
+        } else {
+          let copied = false;
+          if (data.hasImage && S.fbImage?.pngBlob && navigator.clipboard?.write && window.ClipboardItem) {
+            try {
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": S.fbImage.pngBlob })]);
+              copied = true;
+            } catch {
+              copied = false;
+            }
+          }
+          window.open(data.teamsUrl, "_blank", "noopener");
+          toast(
+            copied
+              ? "Đã mở Microsoft Teams — nhấn Ctrl+V (⌘V) vào ô chat để dán ảnh vừa chụp"
+              : "Đã mở Microsoft Teams kèm nội dung báo cáo",
+            "ok"
+          );
+        }
+        $("#fbMessage").value = "";
+        clearFeedbackImage();
+        closeFeedbackModal();
+      }
+    } catch (e) {
+      toast(`Không gửi được báo cáo: ${e.message}`, "err", { reportable: false });
+    } finally {
+      setFeedbackSending(channel, false);
+    }
+  }
+
+  $("#feedbackFab").addEventListener("click", () => openFeedbackModal("bug"));
+  $("#fbClose").addEventListener("click", closeFeedbackModal);
+  $("#feedbackModal").addEventListener("click", (e) => {
+    if (e.target === $("#feedbackModal")) closeFeedbackModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("#feedbackModal").classList.contains("hidden")) {
+      closeFeedbackModal();
+    }
+  });
+  $("#fbKindSeg").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-kind]");
+    if (btn) setFeedbackKind(btn.dataset.kind);
+  });
+
+  const dz = $("#fbDropzone");
+  dz.addEventListener("click", (e) => {
+    if (e.target.closest("#fbRemoveImg")) return;
+    $("#fbFileInput").click();
+  });
+  dz.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && !e.target.closest("#fbRemoveImg")) {
+      e.preventDefault();
+      $("#fbFileInput").click();
+    }
+  });
+  $("#fbFileInput").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) handleFeedbackFile(f);
+  });
+  $("#fbRemoveImg").addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearFeedbackImage();
+  });
+  ["dragenter", "dragover"].forEach((evName) => {
+    dz.addEventListener(evName, (e) => {
+      e.preventDefault();
+      dz.classList.add("is-drag");
+    });
+  });
+  ["dragleave", "drop"].forEach((evName) => {
+    dz.addEventListener(evName, (e) => {
+      e.preventDefault();
+      dz.classList.remove("is-drag");
+    });
+  });
+  dz.addEventListener("drop", (e) => {
+    const f = e.dataTransfer?.files?.[0];
+    if (f) handleFeedbackFile(f);
+  });
+
+  document.addEventListener("paste", (e) => {
+    if ($("#feedbackModal").classList.contains("hidden")) return;
+    const items = [...(e.clipboardData?.items || [])];
+    const imgItem = items.find((it) => it.type && it.type.startsWith("image/"));
+    if (imgItem) {
+      e.preventDefault();
+      handleFeedbackFile(imgItem.getAsFile());
+    }
+  });
+
+  $("#fbCfgSave").addEventListener("click", async () => {
+    const email = $("#fbCfgEmail").value.trim();
+    const webhookRaw = $("#fbCfgWebhook").value.trim();
+    const webhookToSend = !webhookRaw && S.fbHasWebhook ? "__KEEP__" : webhookRaw;
+    try {
+      const res = await fetch("/api/feedback/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ support_email: email, teams_webhook_url: webhookToSend }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      S.fbHasWebhook = !!data.has_teams_webhook;
+      $("#fbCfgWebhook").value = "";
+      $("#fbCfgWebhookHint").textContent = data.has_teams_webhook
+        ? `Đã cấu hình Webhook (${data.teams_webhook_masked}). Để trống để giữ nguyên.`
+        : "Bỏ trống để mở nhanh cửa sổ chat Microsoft Teams.";
+      toast("Đã lưu cài đặt nơi nhận phản hồi", "ok");
+    } catch (e) {
+      toast(`Không lưu được cài đặt: ${e.message}`, "err", { reportable: false });
+    }
+  });
+
+  $("#fbOutlookBtn").addEventListener("click", () => submitFeedback("outlook"));
+  $("#fbTeamsBtn").addEventListener("click", () => submitFeedback("teams"));
+
   // Init
   initDates();
   renderAll();
   setTimeout(dismissBootSplash, 450);
+  fetch("/api/health")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((h) => {
+      if (h && h.version) S.appVersion = String(h.version);
+    })
+    .catch(() => {});
   fetch("/api/banks")
     .then((r) => (r.ok ? r.json() : null))
     .then((banks) => {

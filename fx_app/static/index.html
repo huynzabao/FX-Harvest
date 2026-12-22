@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="app.css?v=5" />
+  <link rel="stylesheet" href="app.css?v=8" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232563eb'/><text x='16' y='21' font-family='sans-serif' font-size='13' font-weight='700' text-anchor='middle' fill='white'>FX</text></svg>" />
 </head>
 <body>
@@ -149,6 +149,92 @@
   <div class="tooltip" id="tooltip"></div>
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=5"></script>
+  <!-- FLOATING FEEDBACK BUTTON -->
+  <button type="button" class="feedback-fab glass-strong" id="feedbackFab" aria-haspopup="dialog" aria-controls="feedbackModal">
+    Báo lỗi / Góp ý
+  </button>
+
+  <!-- FEEDBACK & BUG REPORT MODAL -->
+  <div class="modal-backdrop hidden" id="feedbackModal" role="dialog" aria-modal="true" aria-labelledby="fbTitle">
+    <div class="modal-card glass-strong">
+      <div class="modal-header">
+        <div>
+          <h2 id="fbTitle">Báo lỗi &amp; Đóng góp ý kiến</h2>
+          <p class="muted modal-sub">Gửi trực tiếp qua Microsoft Outlook hoặc Teams</p>
+        </div>
+        <button type="button" class="modal-close" id="fbClose" aria-label="Đóng hộp thoại">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="seg fb-kind-seg" id="fbKindSeg" role="tablist" aria-label="Loại phản hồi">
+          <button type="button" data-kind="bug" class="active" role="tab" aria-selected="true">Báo lỗi</button>
+          <button type="button" data-kind="idea" role="tab" aria-selected="false">Đóng góp ý kiến</button>
+        </div>
+
+        <label class="fb-field" for="fbSender">
+          <span>Tên hoặc bộ phận (không bắt buộc)</span>
+          <input type="text" id="fbSender" placeholder="Ví dụ: Kế toán — Nguyễn A" maxlength="120" />
+        </label>
+
+        <label class="fb-field" for="fbMessage">
+          <span>Mô tả vấn đề hoặc ý kiến đóng góp</span>
+          <textarea id="fbMessage" rows="3" maxlength="4000" placeholder="Mô tả ngắn vấn đề gặp phải, hoặc dán trực tiếp ảnh chụp màn hình lỗi bên dưới (Ctrl+V)..."></textarea>
+        </label>
+
+        <div class="fb-field">
+          <span>Đính kèm ảnh chụp màn hình <small class="muted">(Tối đa 5 MB)</small></span>
+          <div class="fb-dropzone" id="fbDropzone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả ảnh chụp màn hình tối đa 5 MB">
+            <input type="file" id="fbFileInput" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+            <div class="fb-drop-prompt" id="fbDropPrompt">
+              <strong>Bấm chọn ảnh, kéo thả vào đây hoặc nhấn Ctrl+V (⌘V)</strong>
+              <span>Hỗ trợ PNG, JPG, WebP, GIF · Dung lượng tối đa 5 MB</span>
+            </div>
+            <div class="fb-preview hidden" id="fbPreview">
+              <img id="fbPreviewImg" alt="Ảnh chụp màn hình đã chọn" />
+              <div class="fb-preview-meta">
+                <div class="fb-preview-name" id="fbPreviewName"></div>
+                <div class="fb-preview-size" id="fbPreviewSize"></div>
+              </div>
+              <button type="button" class="pill fb-remove-img" id="fbRemoveImg">Xoá ảnh</button>
+            </div>
+          </div>
+          <div class="fb-img-alert hidden" id="fbImgAlert" role="alert"></div>
+        </div>
+
+        <div class="fb-context hidden" id="fbContext" aria-hidden="true"></div>
+
+        <details class="fb-config hidden" id="fbConfig" aria-hidden="true">
+          <summary>Cài đặt nơi nhận (Outlook / Microsoft Teams)</summary>
+          <div class="fb-config-grid">
+            <label class="fb-field" for="fbCfgEmail">
+              <span>Email người nhận (Outlook &amp; Teams Chat)</span>
+              <input type="email" id="fbCfgEmail" placeholder="vd: hotro@congty.com.vn" />
+            </label>
+            <label class="fb-field" for="fbCfgWebhook">
+              <span>Microsoft Teams Webhook URL (tùy chọn)</span>
+              <input type="url" id="fbCfgWebhook" placeholder="https://..." />
+              <small class="muted" id="fbCfgWebhookHint">Bỏ trống để mở nhanh cửa sổ chat Microsoft Teams.</small>
+            </label>
+            <div class="fb-config-actions">
+              <button type="button" class="pill fb-cfg-save" id="fbCfgSave">Lưu cài đặt</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="fbOutlookBtn">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Gửi qua Outlook</span>
+        </button>
+        <button type="button" class="btn btn-teams" id="fbTeamsBtn">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Gửi qua Teams</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=8"></script>
 </body>
 </html>

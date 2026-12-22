@@ -4,20 +4,25 @@ Chạy:  python3 fx_app/server.py   rồi mở http://127.0.0.1:8765
 """
 from __future__ import annotations
 
+import base64
+import html as html_lib
 import io
 import json
 import mimetypes
 import os
+import platform as py_platform
 import re
+import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
+from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 try:
     from . import scrapers  # noqa: E402
@@ -47,7 +52,7 @@ def _load_version() -> str:
                     return v
         except Exception:
             pass
-    return "1.2.0"
+    return "1.3.0"
 
 
 APP_VERSION = _load_version()
@@ -58,6 +63,244 @@ WORKERS = 4
 FORMULA_ROWS = 1000
 SMALL_RATE_CURS = {"JPY", "KRW", "THB", "TWD", "LAK", "KHR", "IDR", "PHP", "INR", "RUB"}
 CUR_ORDER = ["USD", "EUR", "AUD", "JPY", "GBP", "SGD", "CHF", "HKD", "CAD", "THB", "KRW", "CNY", "NZD", "TWD"]
+
+DEFAULT_SUPPORT_EMAIL = ""
+MAX_FEEDBACK_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_FEEDBACK_BODY_BYTES = 8 * 1024 * 1024
+ALLOWED_IMAGE_MIMES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+_DATA_URL_RE = re.compile(r"^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=\r\n]+)$")
+_SAFE_DRAFT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.eml$")
+
+
+def _feedback_config_path() -> Path:
+    return scrapers.CACHE_DIR.parent / "feedback_config.json"
+
+
+def _feedback_drafts_dir() -> Path:
+    d = scrapers.CACHE_DIR / "feedback_drafts"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _external_config_candidates() -> list[Path]:
+    out: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_path = Path(sys.executable).resolve()
+        out.append(exe_path.parent / "config.json")
+        for parent in exe_path.parents:
+            if parent.suffix.lower() == ".app":
+                out.append(parent / "Contents" / "Resources" / "config.json")
+                out.append(parent.parent / "config.json")
+                break
+    else:
+        out.append(Path(__file__).resolve().parent.parent / "config.json")
+        out.append(Path.cwd() / "config.json")
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for p in out:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(p)
+    return deduped
+
+
+def _load_feedback_config() -> dict:
+    cfg = {"support_email": DEFAULT_SUPPORT_EMAIL, "teams_webhook_url": ""}
+    candidates = [_feedback_config_path(), *_external_config_candidates()]
+    for p in candidates:
+        try:
+            if p.is_file():
+                data = json.loads(p.read_text("utf-8"))
+                if isinstance(data, dict):
+                    em = str(data.get("support_email") or "").strip()
+                    wh = str(data.get("teams_webhook_url") or "").strip()
+                    if em:
+                        cfg["support_email"] = em
+                    if wh:
+                        cfg["teams_webhook_url"] = wh
+        except Exception:
+            pass
+    return cfg
+
+
+def _save_feedback_config(support_email: str, teams_webhook_url: str) -> dict:
+    cur = _load_feedback_config()
+    em = support_email.strip()
+    wh = teams_webhook_url.strip()
+    if wh == "__KEEP__":
+        wh = cur["teams_webhook_url"]
+    if wh and not wh.lower().startswith("https://"):
+        raise ValueError("Teams Webhook URL phải bắt đầu bằng https://")
+    new_cfg = {"support_email": em, "teams_webhook_url": wh}
+    p = _feedback_config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(new_cfg, ensure_ascii=False, indent=2), "utf-8")
+    return new_cfg
+
+
+def _mask_webhook(url: str) -> str:
+    if not url:
+        return ""
+    u = urlparse(url)
+    host = u.netloc or ""
+    tail = url[-8:] if len(url) > 12 else ""
+    return f"https://{host}/…{tail}" if host else "https://…"
+
+
+def _prune_old_drafts(drafts_dir: Path, keep: int = 15) -> None:
+    try:
+        files = sorted(
+            (p for p in drafts_dir.iterdir() if p.is_file() and p.suffix.lower() in (".eml", ".png", ".jpg", ".webp", ".gif")),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old in files[keep:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _parse_feedback_payload(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Dữ liệu không hợp lệ.")
+    kind = "idea" if payload.get("kind") == "idea" else "bug"
+    sender = str(payload.get("sender") or "").strip()[:120]
+    message = str(payload.get("message") or "").strip()[:4000]
+    raw_ctx = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+    context = {
+        "version": str(raw_ctx.get("version") or APP_VERSION),
+        "platform": str(raw_ctx.get("platform") or f"{py_platform.system()} {py_platform.release()}"),
+        "banks": str(raw_ctx.get("banks") or "—")[:300],
+        "currencies": str(raw_ctx.get("currencies") or "—")[:200],
+        "start": str(raw_ctx.get("start") or ""),
+        "end": str(raw_ctx.get("end") or ""),
+        "lastError": str(raw_ctx.get("lastError") or "")[:600],
+        "timestamp": str(raw_ctx.get("timestamp") or datetime.now().strftime("%d/%m/%Y %H:%M:%S")),
+    }
+
+    img_bytes = None
+    img_mime = ""
+    img_name = ""
+    thumb_url = ""
+    raw_img = payload.get("image")
+    if isinstance(raw_img, dict) and raw_img.get("dataUrl"):
+        data_url = str(raw_img["dataUrl"]).strip()
+        m = _DATA_URL_RE.match(data_url)
+        if not m:
+            raise ValueError("Định dạng ảnh không hợp lệ.")
+        img_mime = m.group(1).lower()
+        if img_mime == "image/jpg":
+            img_mime = "image/jpeg"
+        if img_mime not in ALLOWED_IMAGE_MIMES:
+            raise ValueError("Chỉ hỗ trợ ảnh PNG, JPG, WebP hoặc GIF.")
+        try:
+            img_bytes = base64.b64decode(m.group(2), validate=False)
+        except Exception as exc:
+            raise ValueError("Không đọc được dữ liệu ảnh đính kèm.") from exc
+        if len(img_bytes) > MAX_FEEDBACK_IMAGE_BYTES:
+            raise OverflowError(
+                f"Ảnh đính kèm vượt quá giới hạn 5 MB ({len(img_bytes) / (1024 * 1024):.2f} MB)."
+            )
+        ext = ALLOWED_IMAGE_MIMES[img_mime]
+        safe_base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(raw_img.get("name") or f"anh-bao-loi{ext}")).strip("._")
+        if not safe_base:
+            safe_base = "anh-bao-loi"
+        if not safe_base.lower().endswith(ext):
+            safe_base = Path(safe_base).stem[:60] + ext
+        img_name = safe_base[:80]
+
+        cand_thumb = str(raw_img.get("thumbDataUrl") or "").strip()
+        if cand_thumb.startswith("data:image/jpeg;base64,") and len(cand_thumb) < 24000:
+            thumb_url = cand_thumb
+
+    if not message and img_bytes is None:
+        raise ValueError("Vui lòng nhập nội dung mô tả hoặc đính kèm ảnh chụp màn hình.")
+
+    return {
+        "kind": kind,
+        "kind_label": "Báo lỗi" if kind == "bug" else "Đóng góp ý kiến",
+        "sender": sender,
+        "message": message or "(Người dùng gửi ảnh chụp màn hình minh họa bên dưới)",
+        "has_custom_message": bool(message),
+        "context": context,
+        "img_bytes": img_bytes,
+        "img_mime": img_mime,
+        "img_name": img_name,
+        "thumb_url": thumb_url,
+    }
+
+
+def _build_teams_card_payload(parsed: dict, include_image: bool = True) -> dict:
+    ctx = parsed["context"]
+    period = f"{ctx['start']} → {ctx['end']}" if ctx["start"] else "—"
+    facts = [
+        {"title": "Phiên bản", "value": f"v{ctx['version']}"},
+        {"title": "Hệ điều hành", "value": ctx["platform"]},
+        {"title": "Ngân hàng", "value": ctx["banks"]},
+        {"title": "Ngoại tệ", "value": ctx["currencies"]},
+        {"title": "Kỳ dữ liệu", "value": period},
+        {"title": "Thời điểm", "value": ctx["timestamp"]},
+    ]
+    if parsed["sender"]:
+        facts.insert(0, {"title": "Người gửi", "value": parsed["sender"]})
+    if ctx["lastError"]:
+        facts.append({"title": "Lỗi gần nhất", "value": ctx["lastError"]})
+    if parsed["img_bytes"] is not None:
+        size_mb = len(parsed["img_bytes"]) / (1024 * 1024)
+        facts.append({"title": "Ảnh đính kèm", "value": f"{parsed['img_name']} ({size_mb:.2f} MB)"})
+
+    body = [
+        {
+            "type": "TextBlock",
+            "text": f"[FX Harvest v{ctx['version']}] {parsed['kind_label']}",
+            "weight": "Bolder",
+            "size": "Medium",
+            "color": "Attention" if parsed["kind"] == "bug" else "Accent",
+            "wrap": True,
+        },
+        {
+            "type": "TextBlock",
+            "text": parsed["message"],
+            "wrap": True,
+            "spacing": "Small",
+        },
+    ]
+    if include_image and parsed["thumb_url"]:
+        body.append(
+            {
+                "type": "Image",
+                "url": parsed["thumb_url"],
+                "size": "Large",
+                "spacing": "Medium",
+            }
+        )
+    body.append({"type": "FactSet", "facts": facts, "spacing": "Medium"})
+
+    card = {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.4",
+        "body": body,
+    }
+    return {
+        "type": "message",
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "contentUrl": None,
+                "content": card,
+            }
+        ],
+    }
 
 
 def _safe_sheet(name: str) -> str:
@@ -81,7 +324,7 @@ def _cur_rank(code: str) -> tuple[int, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FXHarvest/1.2"
+    server_version = "FXHarvest/1.3"
 
     def log_message(self, fmt, *args):
         if sys.stderr is not None:
@@ -132,6 +375,32 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(u.path[len("/static/"):])
         if u.path == "/api/banks":
             return self._json([{"id": k, **v} for k, v in scrapers.BANKS.items()])
+        if u.path == "/api/feedback/config":
+            cfg = _load_feedback_config()
+            return self._json(
+                {
+                    "support_email": cfg["support_email"],
+                    "has_teams_webhook": bool(cfg["teams_webhook_url"]),
+                    "teams_webhook_masked": _mask_webhook(cfg["teams_webhook_url"]),
+                }
+            )
+        if u.path.startswith("/api/feedback/draft/"):
+            fname = u.path[len("/api/feedback/draft/"):]
+            if not _SAFE_DRAFT_NAME_RE.match(fname):
+                self.send_error(400)
+                return
+            fpath = (_feedback_drafts_dir() / fname).resolve()
+            if not str(fpath).startswith(str(_feedback_drafts_dir().resolve())) or not fpath.is_file():
+                self.send_error(404)
+                return
+            data = fpath.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "message/rfc822")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/scrape":
             return self._scrape(parse_qs(u.query))
         if u.path == "/api/health":
@@ -149,9 +418,35 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_FEEDBACK_BODY_BYTES:
+            return self._json(
+                {"error": "Dữ liệu gửi lên vượt quá giới hạn cho phép (ảnh tối đa 5 MB)."},
+                413,
+            )
         raw = self.rfile.read(length) if length else b"{}"
         if u.path == "/api/export":
             return self._export(json.loads(raw or b"{}"))
+        if u.path == "/api/feedback/config":
+            try:
+                body = json.loads(raw or b"{}")
+                cfg = _save_feedback_config(
+                    str(body.get("support_email") or ""),
+                    str(body.get("teams_webhook_url") or ""),
+                )
+                return self._json(
+                    {
+                        "ok": True,
+                        "support_email": cfg["support_email"],
+                        "has_teams_webhook": bool(cfg["teams_webhook_url"]),
+                        "teams_webhook_masked": _mask_webhook(cfg["teams_webhook_url"]),
+                    }
+                )
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+        if u.path == "/api/feedback/outlook":
+            return self._feedback_outlook(json.loads(raw or b"{}"))
+        if u.path == "/api/feedback/teams":
+            return self._feedback_teams(json.loads(raw or b"{}"))
         if u.path == "/api/cache/clear":
             return self._json({"removed": scrapers.clear_cache()})
         if u.path == "/api/shutdown":
@@ -1127,6 +1422,209 @@ class Handler(BaseHTTPRequestHandler):
                     ws.row_dimensions[offset].height = 34 if len(item["q"]) > 115 else 26
 
         ws.freeze_panes = "F5"
+
+    # ----------------------------------------------------------- feedback --
+    def _feedback_outlook(self, payload: dict):
+        try:
+            parsed = _parse_feedback_payload(payload)
+        except OverflowError as e:
+            return self._json({"error": str(e)}, 413)
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
+
+        cfg = _load_feedback_config()
+        ctx = parsed["context"]
+        period = f"{ctx['start']} → {ctx['end']}" if ctx["start"] else "—"
+        snippet = re.sub(r"\s+", " ", parsed["message"])[:48].strip()
+        if len(parsed["message"]) > 48:
+            snippet += "…"
+        subject = f"[FX Harvest v{ctx['version']}] {parsed['kind_label']} — {snippet}"
+
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        if cfg["support_email"]:
+            msg["To"] = cfg["support_email"]
+        msg["X-Unsent"] = "1"
+
+        plain_lines = [
+            f"[FX Harvest v{ctx['version']}] {parsed['kind_label']}",
+            "",
+            f"Người gửi: {parsed['sender'] or '(Không ghi tên)'}",
+            "",
+            "Nội dung:",
+            parsed["message"],
+            "",
+            "--- Thông tin hệ thống tự động ---",
+            f"Phiên bản: v{ctx['version']}",
+            f"Hệ điều hành: {ctx['platform']}",
+            f"Ngân hàng: {ctx['banks']}",
+            f"Ngoại tệ: {ctx['currencies']}",
+            f"Kỳ dữ liệu: {period}",
+            f"Thời điểm: {ctx['timestamp']}",
+        ]
+        if ctx["lastError"]:
+            plain_lines.append(f"Lỗi gần nhất: {ctx['lastError']}")
+        if parsed["img_bytes"] is not None:
+            size_mb = len(parsed["img_bytes"]) / (1024 * 1024)
+            plain_lines.append(f"Ảnh đính kèm: {parsed['img_name']} ({size_mb:.2f} MB)")
+        msg.set_content("\n".join(plain_lines))
+
+        badge_bg = "#fee2e2" if parsed["kind"] == "bug" else "#dbeafe"
+        badge_fg = "#991b1b" if parsed["kind"] == "bug" else "#1e40af"
+        img_block = ""
+        if parsed["img_bytes"] is not None:
+            img_block = (
+                '<div style="margin:16px 0">'
+                '<div style="font-size:12px;font-weight:600;color:#475569;margin-bottom:6px">Ảnh chụp màn hình đính kèm:</div>'
+                '<img src="cid:feedback_img" alt="Ảnh minh họa" '
+                'style="max-width:680px;width:100%;height:auto;border:1px solid #cbd5e1;border-radius:8px;display:block" />'
+                '</div>'
+            )
+        err_row = ""
+        if ctx["lastError"]:
+            err_row = (
+                '<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600;color:#991b1b;background:#fef2f2">Lỗi gần nhất</td>'
+                f'<td style="padding:6px 10px;border:1px solid #e2e8f0;color:#991b1b">{html_lib.escape(ctx["lastError"])}</td></tr>'
+            )
+        html_msg = html_lib.escape(parsed["message"]).replace("\n", "<br>")
+        html_body = (
+            '<!doctype html><html><body style="font-family:Segoe UI,Arial,sans-serif;color:#0f172a;line-height:1.5;max-width:720px">'
+            f'<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:{badge_bg};color:{badge_fg};font-size:12px;font-weight:700">'
+            f'{html_lib.escape(parsed["kind_label"].upper())}</div>'
+            f'<h2 style="margin:10px 0 6px;font-size:17px">FX Harvest v{html_lib.escape(ctx["version"])}</h2>'
+            f'<div style="font-size:13px;color:#475569;margin-bottom:14px">Người gửi: <b>{html_lib.escape(parsed["sender"] or "Không ghi tên")}</b> · {html_lib.escape(ctx["timestamp"])}</div>'
+            f'<div style="padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-size:14px">{html_msg}</div>'
+            f'{img_block}'
+            '<table style="width:100%;border-collapse:collapse;margin-top:16px;font-size:12.5px">'
+            f'<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600;width:150px;background:#f1f5f9">Phiên bản</td><td style="padding:6px 10px;border:1px solid #e2e8f0">v{html_lib.escape(ctx["version"])}</td></tr>'
+            f'<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600;background:#f1f5f9">Hệ điều hành</td><td style="padding:6px 10px;border:1px solid #e2e8f0">{html_lib.escape(ctx["platform"])}</td></tr>'
+            f'<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600;background:#f1f5f9">Ngân hàng</td><td style="padding:6px 10px;border:1px solid #e2e8f0">{html_lib.escape(ctx["banks"])}</td></tr>'
+            f'<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600;background:#f1f5f9">Ngoại tệ</td><td style="padding:6px 10px;border:1px solid #e2e8f0">{html_lib.escape(ctx["currencies"])}</td></tr>'
+            f'<tr><td style="padding:6px 10px;border:1px solid #e2e8f0;font-weight:600;background:#f1f5f9">Kỳ dữ liệu</td><td style="padding:6px 10px;border:1px solid #e2e8f0">{html_lib.escape(period)}</td></tr>'
+            f'{err_row}'
+            '</table></body></html>'
+        )
+        msg.add_alternative(html_body, subtype="html")
+
+        if parsed["img_bytes"] is not None:
+            maintype, subtype = parsed["img_mime"].split("/", 1)
+            html_part = msg.get_body(preferencelist=("html",))
+            html_part.add_related(
+                parsed["img_bytes"],
+                maintype=maintype,
+                subtype=subtype,
+                cid="<feedback_img>",
+                filename=parsed["img_name"],
+            )
+            msg.add_attachment(
+                parsed["img_bytes"],
+                maintype=maintype,
+                subtype=subtype,
+                filename=parsed["img_name"],
+            )
+
+        drafts_dir = _feedback_drafts_dir()
+        ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = f"FXHarvest_{parsed['kind']}_{ts_tag}.eml"
+        eml_path = drafts_dir / fname
+        eml_path.write_bytes(bytes(msg))
+        _prune_old_drafts(drafts_dir, keep=15)
+
+        opened = False
+        if not payload.get("noOpen"):
+            try:
+                if sys.platform == "darwin":
+                    outlook_app = Path("/Applications/Microsoft Outlook.app")
+                    cmd = (
+                        ["open", "-a", str(outlook_app), str(eml_path)]
+                        if outlook_app.exists()
+                        else ["open", str(eml_path)]
+                    )
+                    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    opened = True
+                elif sys.platform == "win32":
+                    os.startfile(str(eml_path))  # type: ignore[attr-defined]
+                    opened = True
+            except Exception:
+                opened = False
+
+        return self._json(
+            {
+                "ok": True,
+                "opened": opened,
+                "filename": fname,
+                "downloadUrl": f"/api/feedback/draft/{fname}",
+                "hasImage": parsed["img_bytes"] is not None,
+            }
+        )
+
+    def _feedback_teams(self, payload: dict):
+        try:
+            parsed = _parse_feedback_payload(payload)
+        except OverflowError as e:
+            return self._json({"error": str(e)}, 413)
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
+
+        cfg = _load_feedback_config()
+        ctx = parsed["context"]
+        period = f"{ctx['start']} → {ctx['end']}" if ctx["start"] else "—"
+        webhook_url = cfg["teams_webhook_url"]
+
+        if webhook_url:
+            import requests
+
+            card_payload = _build_teams_card_payload(parsed, include_image=bool(parsed["thumb_url"]))
+            try:
+                resp = requests.post(webhook_url, json=card_payload, timeout=12)
+                if resp.status_code in (400, 413) and parsed["thumb_url"]:
+                    card_payload = _build_teams_card_payload(parsed, include_image=False)
+                    resp = requests.post(webhook_url, json=card_payload, timeout=12)
+                if resp.status_code < 400:
+                    return self._json({"ok": True, "mode": "webhook"})
+                return self._json(
+                    {"error": f"Microsoft Teams từ chối yêu cầu (HTTP {resp.status_code}). Kiểm tra lại Webhook URL."},
+                    502,
+                )
+            except Exception as e:
+                return self._json({"error": f"Không gửi được qua Teams Webhook: {e}"}, 502)
+
+        # Zero-config fallback: Teams 1:1 / New Chat deep link
+        lines = [
+            f"[FX Harvest v{ctx['version']}] {parsed['kind_label']}",
+        ]
+        if parsed["sender"]:
+            lines.append(f"Người gửi: {parsed['sender']}")
+        lines.append(parsed["message"])
+        lines.append(
+            f"Ngữ cảnh: {ctx['banks']} | {ctx['currencies']} | {period} | {ctx['platform']}"
+        )
+        if ctx["lastError"]:
+            lines.append(f"Lỗi gần nhất: {ctx['lastError']}")
+        if parsed["img_bytes"] is not None:
+            size_mb = len(parsed["img_bytes"]) / (1024 * 1024)
+            lines.append(f"[Ảnh đính kèm ({size_mb:.2f} MB) đã được sao chép — nhấn Ctrl+V / ⌘V vào khung chat để dán]")
+            drafts_dir = _feedback_drafts_dir()
+            ext = ALLOWED_IMAGE_MIMES.get(parsed["img_mime"], ".png")
+            img_save = drafts_dir / f"FXHarvest_img_{datetime.now().strftime('%Y%m%d_%H%M%S')}{ext}"
+            img_save.write_bytes(parsed["img_bytes"])
+            _prune_old_drafts(drafts_dir, keep=15)
+
+        params = {
+            "topicName": f"FX Harvest v{ctx['version']} - {parsed['kind_label']}",
+            "message": "\n".join(lines)[:1400],
+        }
+        if cfg["support_email"]:
+            params["users"] = cfg["support_email"]
+        teams_url = "https://teams.microsoft.com/l/chat/0/0?" + urlencode(params)
+        return self._json(
+            {
+                "ok": True,
+                "mode": "deeplink",
+                "teamsUrl": teams_url,
+                "hasImage": parsed["img_bytes"] is not None,
+            }
+        )
 
 
 def main():

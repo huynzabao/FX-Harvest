@@ -1,4 +1,5 @@
 {
-  "_comment": "FX Harvest uses public Vietcombank & Eximbank endpoints and does not require an API key.",
-  "api_key": ""
+  "_comment": "Cấu hình kênh nhận Báo lỗi & Góp ý (tùy chọn). Sao chép thành config.json đặt cạnh ứng dụng để thiết lập email hoặc Teams Webhook nội bộ.",
+  "support_email": "",
+  "teams_webhook_url": ""
 }
