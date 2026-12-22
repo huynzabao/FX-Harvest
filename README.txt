@@ -1,22 +1,30 @@
-FX Harvest (v1.2.0) — Tra cứu Tỷ giá Ngoại tệ & Xuất Sổ Kế toán 112
-===================================================================
+FX Harvest (v1.2.0) — Công cụ Tải Tỷ giá Tự động & Xuất Sổ Ngoại tệ
+======================================================================
 
-1. Cài đặt & Sử dụng 1-Click (Không cần cài Python)
-   Tải bản phát hành mới nhất tại mục Releases (v1.2.0):
+1. Giới thiệu
+   Công cụ hỗ trợ kế toán tự động tải tỷ giá niêm yết từ nhiều ngân hàng thương
+   mại Việt Nam và xuất sổ theo dõi ngoại tệ (TK 112) trên Excel, thay thế hoàn
+   toàn thao tác tra cứu và nhập tỷ giá thủ công từng ngày.
+
+2. Cài đặt & Mở ứng dụng (1-Click, không cần cài Python)
+   Tải bản phát hành mới nhất tại:
    https://github.com/huynzabao/FX-Harvest/releases/latest
 
    - Windows: Tải `FX-Harvest.exe` và bấm đúp để mở ứng dụng.
-   - macOS:   Tải `FX-Harvest-macOS.zip`, giải nén và bấm đúp `FX-Harvest.app`.
+   - macOS:   Tải `FX-Harvest-macOS.zip`, giải nén và bấm đúp mở `FX-Harvest.app`.
 
-2. Tính năng nổi bật (v1.2.0)
-   - Tích hợp tra cứu tỷ giá niêm yết của 9 ngân hàng thương mại Việt Nam
-     (Vietcombank, Eximbank, BIDV, ACB, VPBank, Techcombank, Sacombank, TPBank, MB Bank).
-   - Giao diện Liquid Glass tối giản, hỗ trợ chọn nhanh 1-click hoặc chọn nhiều
-     ngân hàng / ngoại tệ cùng lúc, kèm màn hình chờ khởi động và thời gian dự kiến tải.
-   - Xuất sổ ngoại tệ Excel (.xlsx) theo cặp sheet tuần tự `{CCY}_TyGia` & `112_{CCY}`
-     (tỷ giá xuất bình quân gia quyền di động `ER`), kèm sheet `Mẫu` tham chiếu động
-     và bảng `HƯỚNG DẪN MAPPING` (`O1:Q31`).
+3. Cách sử dụng nhanh (4 bước)
+   - Bước 1: Chọn 1 hoặc nhiều Ngân hàng (Vietcombank, Eximbank, BIDV, ACB,
+             VPBank, Techcombank, Sacombank, TPBank) — bật "Chọn nhiều" nếu cần.
+   - Bước 2: Chọn Khoảng thời gian (`Từ ngày` -> `Đến ngày` hoặc chọn nhanh
+             `Q1`, `Q2`, `Q3`, `Q4`, `Cả năm`) và chọn Ngoại tệ cần theo dõi.
+   - Bước 3: Bấm "Tải dữ liệu tỷ giá" để hệ thống tự động lấy dữ liệu tỷ giá
+             niêm yết từng ngày, vẽ biểu đồ biến động và lập bảng chi tiết.
+   - Bước 4: Bấm "Xuất Excel" để tải file `.xlsx`. Mở sheet `112_{CCY}`, nhập
+             Số dư đầu kỳ vào ô `F2` (Ngoại tệ) và `K2` (VND), sau đó dán sổ
+             chi tiết phát sinh vào cột `A:G` bằng Paste Values (Ctrl+Shift+V).
+             Có thể xem ví dụ và bảng Hướng dẫn Mapping ngay tại sheet `Mẫu`.
 
-3. Chạy từ mã nguồn (Dành cho kỹ thuật)
+4. Chạy từ mã nguồn (Dành cho bộ phận kỹ thuật)
    - Cài thư viện: `pip install -r requirements.txt`
    - Khởi chạy:    `python3 launcher.py` (hoặc `python3 fx_app/server.py`)
