@@ -5,6 +5,7 @@ Chạy:  python3 fx_app/server.py   rồi mở http://127.0.0.1:8765
 from __future__ import annotations
 
 import base64
+import gzip
 import html as html_lib
 import io
 import json
@@ -52,14 +53,14 @@ def _load_version() -> str:
                     return v
         except Exception:
             pass
-    return "1.3.0"
+    return "1.4.0"
 
 
 APP_VERSION = _load_version()
 STATIC = _app_dir() / "static"
 HOST, PORT = "127.0.0.1", 8765
 MAX_DAYS = 800
-WORKERS = 4
+WORKERS = 8
 FORMULA_ROWS = 1000
 SMALL_RATE_CURS = {"JPY", "KRW", "THB", "TWD", "LAK", "KHR", "IDR", "PHP", "INR", "RUB"}
 CUR_ORDER = ["USD", "EUR", "AUD", "JPY", "GBP", "SGD", "CHF", "HKD", "CAD", "THB", "KRW", "CNY", "NZD", "TWD"]
@@ -314,6 +315,10 @@ def _excel_sheet_ref(name: str) -> str:
     return "'" + name.replace("'", "''") + "'"
 
 
+def _sheet_ccy_token(ccy: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", str(ccy or "").strip().upper()).strip("_") or "FX"
+
+
 class ClientGone(Exception):
     pass
 
@@ -324,20 +329,35 @@ def _cur_rank(code: str) -> tuple[int, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FXHarvest/1.3"
+    server_version = "FXHarvest/1.4"
 
     def log_message(self, fmt, *args):
         if sys.stderr is not None:
             sys.stderr.write("· %s\n" % (fmt % args))
 
     # ------------------------------------------------------------ helpers --
-    def _json(self, obj, status=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(self, body: bytes, ctype: str, status: int = 200, cache_control: str | None = None):
+        accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+        compressible = len(body) > 512 and ctype.startswith(
+            ("text/", "application/json", "application/javascript")
+        )
+        use_gzip = compressible and "gzip" in accept_enc
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", ctype)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(body, "application/json; charset=utf-8", status=status)
 
     def _static(self, rel: str):
         path = (STATIC / rel).resolve()
@@ -348,12 +368,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript",):
             ctype += "; charset=utf-8"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-        self.end_headers()
-        self.wfile.write(data)
+        cc = "public, max-age=3600" if ("v=" in self.path and rel != "index.html") else "no-store, no-cache, must-revalidate"
+        self._send_bytes(data, ctype, status=200, cache_control=cc)
 
     def _sse(self, event: dict):
         try:
@@ -502,26 +518,40 @@ class Handler(BaseHTTPRequestHandler):
 
         tasks = [(b, d) for d in days for b in banks]
         multi_task = len(tasks) > 1
+        bank_locks = {b: threading.Lock() for b in banks}
+        bank_last_ts = {b: 0.0 for b in banks}
         stop = threading.Event()
         t0 = time.time()
 
         def work(bank, d):
             if stop.is_set():
                 return bank, d, None, "cancelled"
+            import requests as _req
+
             last_err = None
             for attempt in range(3):
                 try:
                     res = scrapers.fetch(bank, d, opts)
                     if multi_task and not res.get("cached"):
-                        time.sleep(0.28)
+                        with bank_locks[bank]:
+                            now = time.monotonic()
+                            gap = now - bank_last_ts[bank]
+                            if gap < 0.12:
+                                time.sleep(0.12 - gap)
+                            bank_last_ts[bank] = time.monotonic()
                     return bank, d, res, None
                 except scrapers.BankBlockedError as e:
                     return bank, d, None, str(e)
+                except _req.exceptions.ConnectionError as e:
+                    last_err = e
+                    if stop.is_set() or attempt >= 1:
+                        break
+                    time.sleep(0.25 * (attempt + 1))
                 except Exception as e:  # noqa: BLE001
                     last_err = e
                     if stop.is_set():
                         break
-                    time.sleep(0.6 * (attempt + 1))
+                    time.sleep(0.25 * (attempt + 1))
             return bank, d, None, str(last_err)
 
         try:
@@ -753,12 +783,14 @@ class Handler(BaseHTTPRequestHandler):
             b_short = bank["short"]
             b_name = bank["name"]
             for ccy in currencies:
+                ccy_tok = _sheet_ccy_token(ccy)
+                base_ccy = ccy.split("(", 1)[0].strip().upper()
                 if multi_bank:
-                    rate_name = unique_sheet(f"{b_short}_{ccy}_TG")
-                    ledger_name = unique_sheet(f"112_{b_short}_{ccy}")
+                    rate_name = unique_sheet(f"{b_short}_{ccy_tok}_TG")
+                    ledger_name = unique_sheet(f"112_{b_short}_{ccy_tok}")
                 else:
-                    rate_name = unique_sheet(f"{ccy}_TyGia")
-                    ledger_name = unique_sheet(f"112_{ccy}")
+                    rate_name = unique_sheet(f"{ccy_tok}_TyGia")
+                    ledger_name = unique_sheet(f"112_{ccy_tok}")
 
                 # 1. Detailed Exchange-Rate Sheet ---------------------------
                 ws_rate = wb.create_sheet(rate_name)
@@ -782,6 +814,19 @@ class Handler(BaseHTTPRequestHandler):
                 )
 
                 max_rate_val = 0.0
+                for r in pair_rows:
+                    for val in (
+                        r.get("transfer_buy"),
+                        r.get("transfer_sell"),
+                        r.get("cash_buy"),
+                        r.get("cash_sell"),
+                    ):
+                        if isinstance(val, (int, float)) and val > max_rate_val:
+                            max_rate_val = float(val)
+
+                is_small_rate = (base_ccy in SMALL_RATE_CURS) or (0 < max_rate_val < 1000)
+                round_digits = 2 if is_small_rate else 0
+
                 for idx, r in enumerate(pair_rows, start=2):
                     d_str = r.get("date", "")
                     d_obj = datetime.strptime(d_str, "%Y-%m-%d").date()
@@ -789,9 +834,13 @@ class Handler(BaseHTTPRequestHandler):
                     ts = r.get("transfer_sell")
                     cb = r.get("cash_buy")
                     cs = r.get("cash_sell")
-                    for val in (tb, ts, cb, cs):
-                        if isinstance(val, (int, float)) and val > max_rate_val:
-                            max_rate_val = float(val)
+
+                    if tb is not None or ts is not None:
+                        avg_formula = f"=IFERROR(ROUND(AVERAGE(F{idx}:G{idx}),{round_digits}),0)"
+                    elif cb is not None or cs is not None:
+                        avg_formula = f"=IFERROR(ROUND(AVERAGE(I{idx}:J{idx}),{round_digits}),0)"
+                    else:
+                        avg_formula = f"=IFERROR(ROUND(AVERAGE(F{idx}:G{idx}),{round_digits}),0)"
 
                     row_vals = [
                         d_obj,
@@ -801,7 +850,7 @@ class Handler(BaseHTTPRequestHandler):
                         r.get("quote_no") if r.get("quote_no") is not None else "",
                         tb,
                         ts,
-                        f'=IF(AND(ISNUMBER(F{idx}),ISNUMBER(G{idx})),(F{idx}+G{idx})/2,"")',
+                        avg_formula,
                         cb,
                         cs,
                         r.get("quote_time") or "",
@@ -829,7 +878,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 2. 112 Ledger Sheet (Moving Weighted-Average ER) ----------
                 ws_led = wb.create_sheet(ledger_name)
                 ws_led.views.sheetView[0].showGridLines = True
-                rate_fmt = fmt_rate_2d if (ccy in SMALL_RATE_CURS or (0 < max_rate_val < 1000)) else fmt_vnd
+                rate_fmt = fmt_rate_2d if is_small_rate else fmt_vnd
 
                 for col_i, (lbl, width) in enumerate(ledger_cols, start=1):
                     cell = ws_led.cell(1, col_i, lbl)
@@ -844,6 +893,7 @@ class Handler(BaseHTTPRequestHandler):
                 ws_led.cell(2, 4, "Số dư đầu kỳ")
                 ws_led.cell(2, 6, 0)
                 ws_led.cell(2, 8, "=$F$2")
+                ws_led.cell(2, 10, "=IFERROR(M2/H2,0)")
                 ws_led.cell(2, 11, 0)
                 ws_led.cell(2, 13, "=$K$2")
 
@@ -870,8 +920,9 @@ class Handler(BaseHTTPRequestHandler):
                         elif col_i in (11, 12, 13):
                             c.number_format = fmt_vnd
 
-                rate_ref_h = f"'{rate_name}'!$H$2:$H${last_rate_row}"
-                rate_ref_a = f"'{rate_name}'!$A$2:$A${last_rate_row}"
+                sref = _excel_sheet_ref(rate_name)
+                rate_ref_h = f"{sref}!$H$2:$H${last_rate_row}"
+                rate_ref_a = f"{sref}!$A$2:$A${last_rate_row}"
 
                 # Rows 5-1004: 1,000 Blank Transaction Input Rows with Live Formulas
                 for r in range(5, 5 + FORMULA_ROWS):
@@ -880,18 +931,22 @@ class Handler(BaseHTTPRequestHandler):
                     ws_led.cell(r, 3).alignment = Alignment(horizontal="center", vertical="center")
                     ws_led.cell(r, 5).alignment = Alignment(horizontal="center", vertical="center")
 
-                    ws_led.cell(r, 9, f'=IF(A{r}="","",IFERROR(INDEX({rate_ref_h},MATCH(INT(A{r}),{rate_ref_a},0)),""))')
+                    ws_led.cell(
+                        r,
+                        9,
+                        f'=IF(A{r}="","",IFERROR(ROUND(INDEX({rate_ref_h},MATCH(INT(A{r}),{rate_ref_a},0)),{round_digits}),""))',
+                    )
+                    ws_led.cell(r, 10, f"=IFERROR(M{r}/H{r},0)")
                     ws_led.cell(r, 11, f"=IF(N(F{r})=0,0,N(I{r})*F{r})")
-                    ws_led.cell(r, 12, f"=IF(N(G{r})=0,0,G{r}*N(J{r}))")
 
                     if r == 5:
                         ws_led.cell(r, 8, "=H2+N(F5)-N(G5)")
-                        ws_led.cell(r, 10, "=IFERROR((N(K5)+M2)/(N(F5)+H2),0)")
-                        ws_led.cell(r, 13, "=M2+N(K5)-N(L5)")
+                        ws_led.cell(r, 12, "=IF(N(G5)=0,0,G5*N(J2))")
+                        ws_led.cell(r, 13, "=ROUND(M2+N(K5)-N(L5),0)")
                     else:
                         ws_led.cell(r, 8, f"=H{r-1}+N(F{r})-N(G{r})")
-                        ws_led.cell(r, 10, f"=IF(AND(N(F{r})>0,H{r}<>0),(M{r-1}+N(K{r}))/H{r},J{r-1})")
-                        ws_led.cell(r, 13, f"=M{r-1}+N(K{r})-N(L{r})")
+                        ws_led.cell(r, 12, f"=IF(N(G{r})=0,0,G{r}*N(J{r-1}))")
+                        ws_led.cell(r, 13, f"=ROUND(M{r-1}+N(K{r})-N(L{r}),0)")
 
                     for col_i in range(1, len(ledger_cols) + 1):
                         c = ws_led.cell(r, col_i)
@@ -931,7 +986,7 @@ class Handler(BaseHTTPRequestHandler):
         s_tag = start.replace("-", "")
         e_tag = end.replace("-", "")
         bank_tag = "-".join(b["short"] for b in banks)[:24]
-        ccy_tag = "-".join(currencies)[:24]
+        ccy_tag = "-".join(_sheet_ccy_token(c) for c in currencies)[:24]
         fname = f"So_112_{bank_tag}_{ccy_tag}_{s_tag}_{e_tag}.xlsx"
         return buf.getvalue(), fname
 
@@ -954,7 +1009,10 @@ class Handler(BaseHTTPRequestHandler):
         fmt_vnd = '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)'
         fmt_rate_2d = "#,##0.00"
         fmt_date = "dd/mm/yyyy"
-        er_fmt = fmt_rate_2d if (ccy in SMALL_RATE_CURS or (0 < max_rate_val < 1000)) else fmt_vnd
+        base_ccy = ccy.split("(", 1)[0].strip().upper()
+        is_small_rate = (base_ccy in SMALL_RATE_CURS) or (0 < max_rate_val < 1000)
+        round_digits = 2 if is_small_rate else 0
+        er_fmt = fmt_rate_2d if is_small_rate else fmt_vnd
 
         # Column widths (exact spec A..Q)
         col_widths = {
@@ -1038,7 +1096,7 @@ class Handler(BaseHTTPRequestHandler):
         # 2. Rows 2-4 Summary Block (100% coordinate-aligned with 112_{CCY})
         open_fcy = 50.0
         open_vnd = 1304000.0
-        if ccy != "USD" and pair_rows:
+        if base_ccy != "USD" and pair_rows:
             r0 = pair_rows[0]
             tb0, ts0 = r0.get("transfer_buy"), r0.get("transfer_sell")
             avg0 = (
@@ -1052,6 +1110,7 @@ class Handler(BaseHTTPRequestHandler):
         ws.cell(2, 4, "Số dư đầu kỳ")
         ws.cell(2, 6, open_fcy)
         ws.cell(2, 8, "=$F$2")
+        ws.cell(2, 10, "=IFERROR(M2/H2,0)")
         ws.cell(2, 11, open_vnd)
         ws.cell(2, 13, "=$K$2")
 
@@ -1066,7 +1125,7 @@ class Handler(BaseHTTPRequestHandler):
         ws.cell(4, 11, "=K2+K3-L3")
 
         sum_purple_coords = {
-            (2, 8), (2, 13),
+            (2, 8), (2, 10), (2, 13),
             (3, 6), (3, 7), (3, 11), (3, 12),
             (4, 6), (4, 11),
         }
@@ -1168,24 +1227,20 @@ class Handler(BaseHTTPRequestHandler):
             ws.cell(
                 r,
                 9,
-                f'=IF(A{r}="","",IFERROR(INDEX({rate_range_h},MATCH(INT(A{r}),{rate_range_a},0)),'
-                f'IFERROR(INDEX({rate_range_h},MATCH(INT(A{r}),{rate_range_a},1)),"Chưa có TG")))',
+                f'=IF(A{r}="","",IFERROR(ROUND(INDEX({rate_range_h},MATCH(INT(A{r}),{rate_range_a},0)),{round_digits}),'
+                f'IFERROR(ROUND(INDEX({rate_range_h},MATCH(INT(A{r}),{rate_range_a},1)),{round_digits}),"Chưa có TG")))',
             )
+            ws.cell(r, 10, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IFERROR(M{r}/H{r},0))')
             ws.cell(r, 11, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(N(F{r})=0,0,N(I{r})*F{r}))')
-            ws.cell(r, 12, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(N(G{r})=0,0,G{r}*N(J{r})))')
 
             if r == 5:
                 ws.cell(r, 8, '=IF(AND(A5="",F5="",G5=""),"",H2+N(F5)-N(G5))')
-                ws.cell(r, 10, '=IF(AND(A5="",F5="",G5=""),"",IFERROR((N(K5)+M2)/(N(F5)+H2),0))')
-                ws.cell(r, 13, '=IF(AND(A5="",F5="",G5=""),"",M2+N(K5)-N(L5))')
+                ws.cell(r, 12, '=IF(AND(A5="",F5="",G5=""),"",IF(N(G5)=0,0,G5*N(J2)))')
+                ws.cell(r, 13, '=IF(AND(A5="",F5="",G5=""),"",ROUND(M2+N(K5)-N(L5),0))')
             else:
                 ws.cell(r, 8, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",H{r-1}+N(F{r})-N(G{r}))')
-                ws.cell(
-                    r,
-                    10,
-                    f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(AND(N(F{r})>0,H{r}<>0),(M{r-1}+N(K{r}))/H{r},J{r-1}))',
-                )
-                ws.cell(r, 13, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",M{r-1}+N(K{r})-N(L{r}))')
+                ws.cell(r, 12, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",IF(N(G{r})=0,0,G{r}*N(J{r-1})))')
+                ws.cell(r, 13, f'=IF(AND(A{r}="",F{r}="",G{r}=""),"",ROUND(M{r-1}+N(K{r})-N(L{r}),0))')
 
             for col_i in range(1, 14):
                 c = ws.cell(r, col_i)
@@ -1208,9 +1263,7 @@ class Handler(BaseHTTPRequestHandler):
                     c.alignment = align_center
                 elif col_i in (6, 7, 8):
                     c.number_format = fmt_fcy
-                elif col_i == 9:
-                    c.number_format = fmt_rate_2d
-                elif col_i == 10:
+                elif col_i in (9, 10):
                     c.number_format = er_fmt
                 elif col_i in (11, 12, 13):
                     c.number_format = fmt_vnd
@@ -1250,7 +1303,7 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "o": "Bước 2",
                 "p": "Nhập Số dư đầu kỳ (F2, K2)",
-                "q": "Nhập Số dư đầu kỳ Ngoại tệ tại ô F2 và VND tại ô K2 (2 ô màu xanh dương). Giữ nguyên công thức tự động tại H2, M2.",
+                "q": "Nhập Số dư đầu kỳ Ngoại tệ tại ô F2 và VND tại ô K2 (2 ô màu xanh dương). Giữ nguyên công thức tự động tại H2, J2, M2.",
             },
             {
                 "o": "Bước 3",
@@ -1272,13 +1325,13 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "o": "Tím nhạt",
                 "p": "Chỉ tiêu tổng hợp (Dòng 2–4)",
-                "q": "Công thức tự động tính Số dư đầu kỳ (H2, M2), Phát sinh (F3, G3, K3, L3) và Số dư cuối kỳ (F4, K4).",
+                "q": "Công thức tự động tính Số dư & tỷ giá đầu kỳ (H2, J2, M2), Phát sinh (F3, G3, K3, L3) và Số dư cuối kỳ (F4, K4).",
                 "swatch": (fill_sum_purple, font_sum_val, border_grid),
             },
             {
                 "o": "Vàng (viền cam)",
                 "p": "Dòng công thức đầu (H5:M5)",
-                "q": "Liên kết trực tiếp với Số dư đầu kỳ dòng 2 (H2, M2) — không sao chép công thức dòng 5 xuống các dòng dưới.",
+                "q": "Liên kết trực tiếp với Số dư & tỷ giá đầu kỳ dòng 2 (H2, J2, M2) — không sao chép công thức dòng 5 xuống các dòng dưới.",
                 "swatch": (fill_row5_yellow, font_row5, border_orange),
             },
             {
@@ -1337,12 +1390,12 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "o": "Cột I",
                 "p": "Tỷ giá TB [Tự động]",
-                "q": f"Tự động tra cứu tỷ giá trung bình tại cột H sheet '{rate_name}' theo ngày cột A (lùi ngày làm việc gần nhất nếu trùng ngày nghỉ).",
+                "q": f"Tự động tra cứu tỷ giá trung bình làm tròn tại cột H sheet '{rate_name}' theo ngày cột A (lùi ngày làm việc gần nhất nếu trùng ngày nghỉ).",
             },
             {
                 "o": "Cột J",
                 "p": "ER — Tỷ giá BQGQ [Công thức]",
-                "q": "Tỷ giá xuất bình quân gia quyền di động: tính lại khi phát sinh Thu (F > 0), giữ nguyên tỷ giá bình quân trước đó khi phát sinh Chi.",
+                "q": "Tỷ giá bình quân gia quyền sau từng nghiệp vụ = IFERROR(Lũy kế VND (M) / Lũy kế Ngoại tệ (H), 0); tự động về 0 khi tất toán hết số dư.",
             },
             {
                 "o": "Cột K",
@@ -1352,12 +1405,12 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "o": "Cột L",
                 "p": "Có nguyên tệ — Chi VND [Công thức]",
-                "q": "Giá trị quy đổi VND chiều chi = Có ngoại tệ (G) × Tỷ giá xuất bình quân gia quyền ER (J).",
+                "q": "Giá trị quy đổi VND chiều chi = Có ngoại tệ (G) × Tỷ giá bình quân ER dòng liền trước (dòng 5 nhân J2; từ dòng 6 nhân J dòng trước).",
             },
             {
                 "o": "Cột M",
                 "p": "Lũy kế VND [Công thức]",
-                "q": "Số dư quy đổi VND sau từng nghiệp vụ = Lũy kế VND dòng trước + Phát sinh Nợ VND (K) - Phát sinh Có VND (L).",
+                "q": "Số dư quy đổi VND làm tròn đồng = ROUND(Lũy kế VND dòng trước + Phát sinh Nợ VND (K) - Phát sinh Có VND (L), 0).",
             },
             {"section": "4. LƯU Ý KIỂM SOÁT SAI SÓT"},
             {

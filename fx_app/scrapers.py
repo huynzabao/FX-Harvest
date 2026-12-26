@@ -7,6 +7,7 @@ Mọi ngân hàng được chuẩn hoá về cùng một schema dòng:
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import requests
+from requests.adapters import HTTPAdapter
 import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -86,6 +88,9 @@ def _session() -> requests.Session:
     s = getattr(_local, "session", None)
     if s is None:
         s = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
         s.headers.update(
             {
                 "User-Agent": UA,
@@ -140,14 +145,50 @@ def _vi_name(code: str, raw: str = "") -> str:
     return CURRENCY_NAMES_VI.get(code.upper(), code.upper())
 
 
+def _canon_variant_label(base_code: str, raw_variant: str) -> str:
+    bc = (base_code or "").strip().upper()
+    v = _clean(raw_variant)
+    if not v or v.upper() == bc:
+        return ""
+    if "50" in v and "100" in v:
+        return f"{bc} (50-100)"
+    has_1 = bool(re.search(r"(?<!\d)1(?!\d)", v))
+    has_2 = bool(re.search(r"(?<!\d)2(?!\d)", v))
+    has_5 = bool(re.search(r"(?<!\d)5(?!\d)", v))
+    has_10 = bool(re.search(r"(?<!\d)10(?!\d)", v))
+    has_20 = bool(re.search(r"(?<!\d)20(?!\d)", v))
+    if has_1 and has_20:
+        return f"{bc} (1-20)"
+    if (has_5 or has_10) and has_20:
+        return f"{bc} (5-20)"
+    if has_1 and has_2:
+        return f"{bc} (1-2)"
+    if v.upper().startswith(bc):
+        rest = v[len(bc):].strip(" -_()")
+        return f"{bc} ({rest})" if rest else ""
+    return f"{bc} ({v})"
+
+
+def _name_with_variant(base_code: str, raw_name: str, raw_variant: str) -> str:
+    base_name = _vi_name(base_code, raw_name)
+    canon = _canon_variant_label(base_code, raw_variant)
+    if not canon:
+        return base_name
+    if canon in base_name or ("(" in base_name and any(tok in base_name for tok in ("50", "20", "1-2", "1,2", "Dưới 5", "Mệnh giá"))):
+        return base_name
+    return f"{base_name} ({canon})"
+
+
 def _sort_primary_rows(rows: list[dict]) -> list[dict]:
-    """Đảm bảo dòng chính (có tỷ giá chuyển khoản, không phải mệnh giá lẻ) đứng đầu mỗi mã."""
+    """Đảm bảo dòng chính (có tỷ giá chuyển khoản, mệnh giá 50-100) đứng đầu mỗi mã cơ sở."""
     def key(r):
         has_tr = (r.get("transfer_buy") is not None) or (r.get("transfer_sell") is not None)
-        has_var = bool(r.get("variant"))
-        is_50_100 = "50" in (r.get("variant") or "")
+        v = r.get("variant") or ""
+        has_var = bool(v)
+        is_50_100 = "50" in v
+        base = (r.get("base_code") or r.get("code") or "").split("(")[0].strip().upper()
         return (
-            r.get("code", ""),
+            base,
             0 if has_tr else 1,
             0 if (not has_var or is_50_100) else 1,
             r.get("seq", 0),
@@ -159,18 +200,84 @@ def _sort_primary_rows(rows: list[dict]) -> list[dict]:
     return rows
 
 
+def _assign_distinct_codes(rows: list[dict]) -> list[dict]:
+    """Giữ toàn bộ các tùy chọn mệnh giá bằng mã riêng biệt, giữ mã gốc cho dòng chính."""
+    if not rows:
+        return rows
+    normalized = []
+    for r in rows:
+        rr = dict(r)
+        raw_code = (rr.get("code") or "").strip().upper()
+        base = (rr.get("base_code") or raw_code.split("(", 1)[0]).strip().upper()
+        if not base:
+            continue
+        rr["base_code"] = base
+        normalized.append(rr)
+
+    _sort_primary_rows(normalized)
+
+    groups: dict[str, list[dict]] = {}
+    for r in normalized:
+        groups.setdefault(r["base_code"], []).append(r)
+
+    out: list[dict] = []
+    used_codes: set[str] = set()
+    for base_code, group in groups.items():
+        if len(group) == 1:
+            r = group[0]
+            r["code"] = base_code
+            r["base_code"] = base_code
+            r["variant"] = _canon_variant_label(base_code, r.get("variant") or "")
+            r["is_sub_variant"] = False
+            used_codes.add(base_code)
+            out.append(r)
+        else:
+            for i, r in enumerate(group):
+                if i == 0:
+                    r["code"] = base_code
+                    r["base_code"] = base_code
+                    r["variant"] = _canon_variant_label(base_code, r.get("variant") or "") or f"{base_code} (50-100)"
+                    r["is_sub_variant"] = False
+                    used_codes.add(base_code)
+                else:
+                    vi = _canon_variant_label(base_code, r.get("variant") or "") or f"{base_code} (#{i + 1})"
+                    cand = vi
+                    if cand in used_codes:
+                        cand = f"{vi} #{i + 1}"
+                    r["code"] = cand
+                    r["base_code"] = base_code
+                    r["variant"] = vi
+                    r["is_sub_variant"] = True
+                    used_codes.add(cand)
+                out.append(r)
+    return out
+
+
 # ----------------------------------------------------------------- cache ----
+_MEM_CACHE: dict[str, dict] = {}
+_MEM_LOCK = threading.Lock()
+
+
 def _cache_get(key: str):
+    with _MEM_LOCK:
+        mem = _MEM_CACHE.get(key)
+        if mem is not None:
+            return copy.deepcopy(mem)
     p = CACHE_DIR / f"{key}.json"
     if p.exists():
         try:
-            return json.loads(p.read_text("utf-8"))
+            data = json.loads(p.read_text("utf-8"))
+            with _MEM_LOCK:
+                _MEM_CACHE[key] = copy.deepcopy(data)
+            return data
         except Exception:
             return None
     return None
 
 
 def _cache_put(key: str, value) -> None:
+    with _MEM_LOCK:
+        _MEM_CACHE[key] = copy.deepcopy(value)
     p = CACHE_DIR / f"{key}.json"
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
@@ -182,6 +289,8 @@ def _cacheable(d: date) -> bool:
 
 
 def clear_cache() -> int:
+    with _MEM_LOCK:
+        _MEM_CACHE.clear()
     n = 0
     for p in CACHE_DIR.glob("*.json"):
         p.unlink(missing_ok=True)
@@ -278,6 +387,8 @@ def _exim_rows(items, d: date, kind: str) -> list[dict]:
         if not isinstance(it, dict):
             continue
         code = (it.get("CCYCD") or "").strip().upper()
+        raw_var = _clean(it.get("Cur_Type")) if kind == "fx" else ""
+        variant = "" if raw_var.upper() == code else raw_var
         name_vn = _vi_name(code, it.get("Cur_NameVN") or "")
         rows.append(
             {
@@ -285,7 +396,7 @@ def _exim_rows(items, d: date, kind: str) -> list[dict]:
                 "date": d.isoformat(),
                 "code": code,
                 "name": name_vn,
-                "variant": _clean(it.get("Cur_Type")) if kind == "fx" else "",
+                "variant": variant,
                 "seq": int(it.get("CCYCDSEQ") or 0),
                 "cash_buy": _num(it.get("CSHBUYRT")),
                 "transfer_buy": _num(it.get("TTBUYRT")),
@@ -296,7 +407,7 @@ def _exim_rows(items, d: date, kind: str) -> list[dict]:
             }
         )
     if kind == "fx":
-        return _sort_primary_rows(rows)
+        return _assign_distinct_codes(rows)
     rows.sort(key=lambda r: r.pop("seq", 0))
     return rows
 
@@ -312,6 +423,7 @@ def fetch_exim(
     if use_cache and _cacheable(d):
         hit = _cache_get(key)
         if hit is not None:
+            hit["fx"] = _assign_distinct_codes([dict(r) for r in hit.get("fx", [])])
             hit["cached"] = True
             return hit
 
@@ -358,6 +470,7 @@ def fetch_bidv(d: date, use_cache: bool = True) -> dict:
     if use_cache and _cacheable(d):
         hit = _cache_get(key)
         if hit is not None:
+            hit["fx"] = _assign_distinct_codes([dict(r) for r in hit.get("fx", [])])
             hit["cached"] = True
             return hit
 
@@ -395,7 +508,7 @@ def fetch_bidv(d: date, use_cache: bool = True) -> dict:
                         "bank": "BIDV",
                         "date": d.isoformat(),
                         "code": code,
-                        "name": _vi_name(code, it.get("nameVI") or ""),
+                        "name": _name_with_variant(code, it.get("nameVI") or "", variant),
                         "variant": variant,
                         "seq": idx,
                         "cash_buy": _num(it.get("muaTm")),
@@ -407,7 +520,7 @@ def fetch_bidv(d: date, use_cache: bool = True) -> dict:
                     }
                 )
     result = {
-        "fx": _sort_primary_rows(rows),
+        "fx": _assign_distinct_codes(rows),
         "gold": [],
         "quote": {"fx": hour} if hour else None,
         "cached": False,
@@ -484,6 +597,7 @@ def fetch_techcombank(d: date, use_cache: bool = True) -> dict:
     if use_cache and _cacheable(d):
         hit = _cache_get(key)
         if hit is not None:
+            hit["fx"] = _assign_distinct_codes([dict(r) for r in hit.get("fx", [])])
             hit["cached"] = True
             return hit
 
@@ -514,7 +628,7 @@ def fetch_techcombank(d: date, use_cache: bool = True) -> dict:
                     "bank": "TCB",
                     "date": d.isoformat(),
                     "code": code,
-                    "name": _vi_name(code),
+                    "name": _name_with_variant(code, "", variant),
                     "variant": variant,
                     "seq": idx,
                     "cash_buy": _num(it.get("bidRateTM")),
@@ -526,7 +640,7 @@ def fetch_techcombank(d: date, use_cache: bool = True) -> dict:
                 }
             )
     result = {
-        "fx": _sort_primary_rows(rows),
+        "fx": _assign_distinct_codes(rows),
         "gold": [],
         "quote": {"fx": total_updates} if total_updates else None,
         "cached": False,
@@ -541,7 +655,7 @@ ACB_URL = "https://acb.com.vn/api/front/v1/currency"
 
 
 def fetch_acb(d: date, use_cache: bool = True) -> dict:
-    key = f"acb_{d.isoformat()}"
+    key = f"acb_{d.isoformat()}_v2"
     if use_cache and _cacheable(d):
         hit = _cache_get(key)
         if hit is not None:
@@ -556,6 +670,11 @@ def fetch_acb(d: date, use_cache: bool = True) -> dict:
     )
     rows = []
     max_seq = 0
+    usd_denom_labels = {
+        3: ("USD (50-100)", "Đô-la Mỹ (USD 50-100)"),
+        2: ("USD (5-20)", "Đô-la Mỹ (USD 5-20)"),
+        1: ("USD (1-2)", "Đô-la Mỹ (USD 1-2)"),
+    }
     if r is not None:
         items = r.json()
         if isinstance(items, list) and items:
@@ -572,50 +691,88 @@ def fetch_acb(d: date, use_cache: bool = True) -> dict:
                     g = grouped.setdefault(
                         code,
                         {
-                            "cash_buy": None,
-                            "cash_buy_denom": -1,
                             "transfer_buy": None,
                             "transfer_sell": None,
-                            "cash_sell": None,
-                            "cash_sell_denom": -1,
+                            "max_cash_sell": None,
+                            "max_cash_sell_denom": -1,
+                            "max_cash_buy": None,
+                            "max_cash_buy_denom": -1,
+                            "denoms": {},
                             "seq_no": 0,
                         },
                     )
                     rate = _num(it.get("exchangeRate"))
                     deal = (it.get("dealType") or "").upper()
                     inst = (it.get("instrumentType") or "").upper()
-                    denom = int(it.get("denomination") or 0)
+                    raw_denom = it.get("denomination")
+                    denom = int(raw_denom) if raw_denom is not None and str(raw_denom).strip().lstrip("-").isdigit() else None
                     g["seq_no"] = max(g["seq_no"], int(it.get("maxSequence") or 0))
                     if deal == "BID" and inst == "TRANSFER":
                         g["transfer_buy"] = rate
                     elif deal == "ASK" and inst == "TRANSFER":
                         g["transfer_sell"] = rate
-                    elif deal == "BID" and inst == "CASH" and denom >= g["cash_buy_denom"]:
-                        g["cash_buy"] = rate
-                        g["cash_buy_denom"] = denom
-                    elif deal == "ASK" and inst == "CASH" and denom >= g["cash_sell_denom"]:
-                        g["cash_sell"] = rate
-                        g["cash_sell_denom"] = denom
+                    elif inst == "CASH":
+                        dn_key = denom if denom is not None else -1
+                        dn_entry = g["denoms"].setdefault(dn_key, {"cash_buy": None, "cash_sell": None})
+                        if deal == "BID":
+                            dn_entry["cash_buy"] = rate
+                            if dn_key >= g["max_cash_buy_denom"]:
+                                g["max_cash_buy"] = rate
+                                g["max_cash_buy_denom"] = dn_key
+                        elif deal == "ASK":
+                            dn_entry["cash_sell"] = rate
+                            if dn_key >= g["max_cash_sell_denom"]:
+                                g["max_cash_sell"] = rate
+                                g["max_cash_sell_denom"] = dn_key
 
-                for idx, (code, g) in enumerate(grouped.items()):
-                    rows.append(
-                        {
-                            "bank": "ACB",
-                            "date": d.isoformat(),
-                            "code": code,
-                            "name": _vi_name(code),
-                            "variant": "",
-                            "seq": idx,
-                            "cash_buy": g["cash_buy"],
-                            "transfer_buy": g["transfer_buy"],
-                            "transfer_sell": g["transfer_sell"],
-                            "cash_sell": g["cash_sell"],
-                            "quote_no": g["seq_no"] or max_seq,
-                            "quote_time": d.isoformat(),
-                        }
-                    )
+                seq_idx = 0
+                for code, g in grouped.items():
+                    valid_denoms = sorted((k for k in g["denoms"] if k >= 0), reverse=True)
+                    if len(valid_denoms) > 1:
+                        for dn in valid_denoms:
+                            dn_entry = g["denoms"][dn]
+                            if code == "USD" and dn in usd_denom_labels:
+                                raw_var, name_vi = usd_denom_labels[dn]
+                            else:
+                                raw_var = f"{code} (Mệnh giá {dn})"
+                                name_vi = f"{_vi_name(code)} (Mệnh giá {dn})"
+                            rows.append(
+                                {
+                                    "bank": "ACB",
+                                    "date": d.isoformat(),
+                                    "code": code,
+                                    "name": name_vi,
+                                    "variant": raw_var,
+                                    "seq": seq_idx,
+                                    "cash_buy": dn_entry["cash_buy"],
+                                    "transfer_buy": g["transfer_buy"],
+                                    "transfer_sell": g["transfer_sell"],
+                                    "cash_sell": dn_entry["cash_sell"] if dn_entry["cash_sell"] is not None else g["max_cash_sell"],
+                                    "quote_no": g["seq_no"] or max_seq,
+                                    "quote_time": d.isoformat(),
+                                }
+                            )
+                            seq_idx += 1
+                    else:
+                        rows.append(
+                            {
+                                "bank": "ACB",
+                                "date": d.isoformat(),
+                                "code": code,
+                                "name": _vi_name(code),
+                                "variant": "",
+                                "seq": seq_idx,
+                                "cash_buy": g["max_cash_buy"],
+                                "transfer_buy": g["transfer_buy"],
+                                "transfer_sell": g["transfer_sell"],
+                                "cash_sell": g["max_cash_sell"],
+                                "quote_no": g["seq_no"] or max_seq,
+                                "quote_time": d.isoformat(),
+                            }
+                        )
+                        seq_idx += 1
     result = {
-        "fx": _sort_primary_rows(rows),
+        "fx": _assign_distinct_codes(rows),
         "gold": [],
         "quote": {"fx": max_seq} if max_seq else None,
         "cached": False,
@@ -630,7 +787,7 @@ VPB_URL = "https://www.vpbank.com.vn/uiux-api/api/exchange-rate"
 
 
 def fetch_vpbank(d: date, quote: str = "latest", use_cache: bool = True) -> dict:
-    key = f"vpbank_{d.isoformat()}_{quote}"
+    key = f"vpbank_{d.isoformat()}_{quote}_v2"
     if use_cache and _cacheable(d):
         hit = _cache_get(key)
         if hit is not None:
@@ -651,40 +808,59 @@ def fetch_vpbank(d: date, quote: str = "latest", use_cache: bool = True) -> dict
             total_snaps = len(snaps)
             snap = snaps[-1] if quote == "latest" else snaps[0]
             q_time = snap.get("effectiveTime") or d.isoformat()
-            for idx, it in enumerate(snap.get("exchangeRates") or []):
+            seq_idx = 0
+            for it in snap.get("exchangeRates") or []:
                 code = (it.get("currency") or "").strip().upper()
                 if not code:
                     continue
-                cash_buy = _num(it.get("buyCash"))
-                cash_sell = _num(it.get("sellCash"))
                 denoms = it.get("denominations") or []
-                if (cash_buy is None or cash_sell is None) and denoms:
-                    pref = next(
-                        (dn for dn in denoms if "50-100" in (dn.get("currency") or "")),
-                        denoms[-1],
+                if code != "XAU" and denoms:
+                    for dn in denoms:
+                        raw_var = _clean(dn.get("currency") or dn.get("currencyPair") or "")
+                        dn_name = _vi_name(code, dn.get("currencyName") or it.get("currencyName") or "")
+                        dn_cb = _num(dn.get("buyCash"))
+                        dn_cs = _num(dn.get("sellCash"))
+                        dn_tb = _num(dn.get("buyTransfer"))
+                        dn_ts = _num(dn.get("sellTransfer"))
+                        rows.append(
+                            {
+                                "bank": "VPB",
+                                "date": d.isoformat(),
+                                "code": code,
+                                "name": dn_name,
+                                "variant": raw_var,
+                                "seq": seq_idx,
+                                "cash_buy": dn_cb if dn_cb is not None else _num(it.get("buyCash")),
+                                "transfer_buy": dn_tb if dn_tb is not None else _num(it.get("buyTransfer")),
+                                "transfer_sell": dn_ts if dn_ts is not None else _num(it.get("sellTransfer")),
+                                "cash_sell": dn_cs if dn_cs is not None else _num(it.get("sellCash")),
+                                "quote_no": total_snaps,
+                                "quote_time": q_time,
+                            }
+                        )
+                        seq_idx += 1
+                else:
+                    cash_buy = _num(it.get("buyCash"))
+                    cash_sell = _num(it.get("sellCash"))
+                    rows.append(
+                        {
+                            "bank": "VPB",
+                            "date": d.isoformat(),
+                            "code": code,
+                            "name": _vi_name(code, it.get("currencyName") or ""),
+                            "variant": "",
+                            "seq": seq_idx,
+                            "cash_buy": cash_buy,
+                            "transfer_buy": _num(it.get("buyTransfer")),
+                            "transfer_sell": _num(it.get("sellTransfer")),
+                            "cash_sell": cash_sell,
+                            "quote_no": total_snaps,
+                            "quote_time": q_time,
+                        }
                     )
-                    if cash_buy is None:
-                        cash_buy = _num(pref.get("buyCash"))
-                    if cash_sell is None:
-                        cash_sell = _num(pref.get("sellCash"))
-                rows.append(
-                    {
-                        "bank": "VPB",
-                        "date": d.isoformat(),
-                        "code": code,
-                        "name": _vi_name(code, it.get("currencyName") or ""),
-                        "variant": "",
-                        "seq": idx,
-                        "cash_buy": cash_buy,
-                        "transfer_buy": _num(it.get("buyTransfer")),
-                        "transfer_sell": _num(it.get("sellTransfer")),
-                        "cash_sell": cash_sell,
-                        "quote_no": total_snaps,
-                        "quote_time": q_time,
-                    }
-                )
+                    seq_idx += 1
     result = {
-        "fx": _sort_primary_rows(rows),
+        "fx": _assign_distinct_codes(rows),
         "gold": [],
         "quote": {"fx": total_snaps} if total_snaps else None,
         "cached": False,

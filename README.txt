@@ -1,4 +1,4 @@
-FX Harvest (v1.3.0) — Công cụ Tải Tỷ giá Tự động & Xuất Sổ Ngoại tệ
+FX Harvest (v1.4.0) — Công cụ Tải Tỷ giá Tự động & Xuất Sổ Ngoại tệ
 ======================================================================
 
 1. Giới thiệu
@@ -17,7 +17,9 @@ FX Harvest (v1.3.0) — Công cụ Tải Tỷ giá Tự động & Xuất Sổ Ng
    - Bước 1: Chọn 1 hoặc nhiều Ngân hàng (Vietcombank, Eximbank, BIDV, ACB,
              VPBank, Techcombank, Sacombank, TPBank) — bật "Chọn nhiều" nếu cần.
    - Bước 2: Chọn Khoảng thời gian (`Từ ngày` -> `Đến ngày` hoặc chọn nhanh
-             `Q1`, `Q2`, `Q3`, `Q4`, `Cả năm`) và chọn Ngoại tệ cần theo dõi.
+             `Q1`, `Q2`, `Q3`, `Q4`, `Cả năm`) và chọn Ngoại tệ cần theo dõi
+             (hỗ trợ chọn theo từng loại mệnh giá ngân hàng niêm yết như
+             `USD (50-100)`, `USD (5-20)`, `USD (1-2)`).
    - Bước 3: Bấm "Tải dữ liệu tỷ giá" để hệ thống tự động lấy dữ liệu tỷ giá
              niêm yết từng ngày, vẽ biểu đồ biến động và lập bảng chi tiết.
    - Bước 4: Bấm "Xuất Excel" để tải file `.xlsx`. Mở sheet `112_{CCY}`, nhập

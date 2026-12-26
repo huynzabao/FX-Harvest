@@ -9,8 +9,9 @@
   const parse = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
   const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
   const todayIso = () => iso(new Date());
-  const fmtDate = (s) => { const d = parse(s); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; };
-  const fmtShort = (s) => { const d = parse(s); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+  const fmtDate = (s) => (s && s.length === 10 && s[4] === "-") ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : (() => { const d = parse(s); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; })();
+  const fmtShort = (s) => (s && s.length === 10 && s[4] === "-") ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : (() => { const d = parse(s); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; })();
+  const baseCurOf = (code) => String(code || "").split("(", 1)[0].trim().toUpperCase();
   const nf2 = new Intl.NumberFormat("vi-VN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const nf = (v) => (v == null || isNaN(v) ? "—" : nf2.format(v));
   const DEFAULT_CURS = ["USD", "EUR", "AUD", "JPY", "GBP", "SGD", "CHF", "HKD", "CAD", "THB", "KRW"];
@@ -42,7 +43,7 @@
     es: null,
     fetchStartMs: 0,
     lastError: "",
-    appVersion: "1.3.0",
+    appVersion: "1.4.0",
     fbKind: "bug",
     fbImage: null,
     fbSending: false,
@@ -83,8 +84,8 @@
       };
     }
     const tasks = validBanks.length * days;
-    // 4 luồng song song, ~0.20s/lượt chưa cache + ~0.8s khởi tạo kết nối
-    const estSec = Math.max(2, Math.ceil(0.8 + tasks * 0.20));
+    // 8 luồng song song, ~0.08s/lượt + ~0.6s khởi tạo kết nối
+    const estSec = Math.max(2, Math.ceil(0.6 + tasks * 0.08));
     return {
       ok: true,
       days,
@@ -213,21 +214,57 @@
     }).join("");
   }
 
+  function sortCurrencyCodes(codes) {
+    const groups = new Map();
+    const baseOrder = [];
+    codes.forEach((code) => {
+      const base = baseCurOf(code);
+      if (!groups.has(base)) {
+        groups.set(base, []);
+        baseOrder.push(base);
+      }
+      const list = groups.get(base);
+      if (!list.includes(code)) list.push(code);
+    });
+    const orderedBases = DEFAULT_CURS.filter((b) => groups.has(b));
+    baseOrder.forEach((b) => { if (!orderedBases.includes(b)) orderedBases.push(b); });
+    const out = [];
+    orderedBases.forEach((b) => {
+      const list = groups.get(b);
+      list.sort((a, c) => (a === b ? -1 : c === b ? 1 : a.localeCompare(c, "en")));
+      list.forEach((code) => out.push(code));
+    });
+    return out;
+  }
+
   function availableCurrencies() {
     if (!S.rows.length) {
       const base = [...DEFAULT_CURS];
       S.selectedCurrencies.forEach((c) => { if (!base.includes(c)) base.push(c); });
-      return base;
+      return sortCurrencyCodes(base);
     }
-    const present = [];
     const seen = new Set();
+    const present = [];
     S.rows.forEach((r) => {
       if (!seen.has(r.code)) { seen.add(r.code); present.push(r.code); }
     });
-    const ordered = DEFAULT_CURS.filter((c) => seen.has(c));
-    present.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
-    S.selectedCurrencies.forEach((c) => { if (!ordered.includes(c)) ordered.push(c); });
-    return ordered;
+    S.selectedCurrencies.forEach((c) => {
+      if (!seen.has(c)) { seen.add(c); present.push(c); }
+    });
+    return sortCurrencyCodes(present);
+  }
+
+  function currencyDisplayLabel(code) {
+    const base = baseCurOf(code);
+    if (code === base && S.rows.length) {
+      const hasSub = S.rows.some((r) => baseCurOf(r.code) === base && r.is_sub_variant && S.selectedBanks.includes(r.bankId));
+      if (hasSub) {
+        const focusRow = S.rows.find((r) => r.code === code && r.bankId === S.focusBankId && r.variant)
+          || S.rows.find((r) => r.code === code && S.selectedBanks.includes(r.bankId) && r.variant);
+        if (focusRow && focusRow.variant) return focusRow.variant;
+      }
+    }
+    return code;
   }
 
   function renderCurrencies() {
@@ -240,7 +277,8 @@
     pills.classList.toggle("is-multi", S.multiCurrencies);
     pills.innerHTML = curs.map((c) => {
       const active = S.selectedCurrencies.includes(c);
-      return `<button type="button" class="pill cur-pill ${active ? "active" : ""}" data-cur="${esc(c)}" aria-pressed="${active}">${esc(c)}</button>`;
+      const label = currencyDisplayLabel(c);
+      return `<button type="button" class="pill cur-pill ${active ? "active" : ""}" data-cur="${esc(c)}" aria-pressed="${active}">${esc(label)}</button>`;
     }).join("");
   }
 
@@ -251,7 +289,7 @@
     S.selectedBanks.forEach((bid) => {
       const b = getBank(bid);
       S.selectedCurrencies.forEach((ccy) => {
-        pairs.push({ key: `${bid}|${ccy}`, label: `${b.name} · ${ccy}` });
+        pairs.push({ key: `${bid}|${ccy}`, label: `${b.name} · ${currencyDisplayLabel(ccy)}` });
       });
     });
     if (pairs.length <= 1) {
@@ -261,6 +299,19 @@
     sel.classList.remove("hidden");
     sel.innerHTML = pairs.map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join("");
     sel.value = `${S.focusBankId}|${S.focusCurrency}`;
+  }
+
+  function isCashTierSeries(series) {
+    if (!series.length) return false;
+    return series.some((r) => r.is_sub_variant)
+      || !series.some((r) => r.transfer_buy != null || r.transfer_sell != null);
+  }
+
+  function seriesRates(r, cashMode) {
+    const buy = cashMode ? r.cash_buy : r.transfer_buy;
+    const sell = cashMode ? (r.cash_sell ?? r.transfer_sell) : r.transfer_sell;
+    const mid = (buy != null && sell != null) ? (buy + sell) / 2 : null;
+    return { buy, sell, mid };
   }
 
   function midRate(r) {
@@ -276,7 +327,7 @@
   function currencySeries() {
     return focusBankRows()
       .filter((r) => r.code === S.focusCurrency)
-      .sort((a, b) => a.date.localeCompare(b.date));
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   }
 
   function renderKpis() {
@@ -292,7 +343,9 @@
     }
     const latest = series[series.length - 1];
     const bank = getBank(S.focusBankId);
-    const mid = midRate(latest);
+    const cashMode = isCashTierSeries(series);
+    const { buy, sell, mid } = seriesRates(latest, cashMode);
+    const displayCcy = currencyDisplayLabel(S.focusCurrency);
     const qt = latest.quote_time && latest.quote_time.length >= 16 ? latest.quote_time.slice(11, 16) : "";
     const qNo = latest.quote_no != null ? String(latest.quote_no) : "";
     const quoteRef = qNo && !qNo.includes(":")
@@ -303,25 +356,36 @@
           ? `Cập nhật ${qNo}`
           : "Niêm yết cuối ngày";
 
-    const vals = series.flatMap((r) => [r.transfer_buy, r.transfer_sell]).filter((v) => v != null);
+    const vals = series.flatMap((r) => {
+      const x = seriesRates(r, cashMode);
+      return [x.buy, x.sell];
+    }).filter((v) => v != null);
     const minV = vals.length ? Math.min(...vals) : null;
     const maxV = vals.length ? Math.max(...vals) : null;
 
+    const buyLabel = cashMode ? `Mua tiền mặt (${displayCcy})` : `Mua chuyển khoản (${displayCcy})`;
+    const sellLabel = cashMode ? `Bán tiền mặt (${displayCcy})` : `Bán chuyển khoản (${displayCcy})`;
+    const midLabel = cashMode ? "Tỷ giá TB tiền mặt" : "Tỷ giá trung bình";
+    const midSub = cashMode ? "(Mua TM + Bán TM) / 2" : "(Mua CK + Bán CK) / 2";
+    const buySub = (!cashMode && latest.cash_buy != null)
+      ? `${esc(bank.name)} · ${fmtDate(latest.date)} · Mua TM ${nf(latest.cash_buy)}`
+      : `${esc(bank.name)} · ${fmtDate(latest.date)}`;
+
     $("#kpiStrip").innerHTML = `
       <div class="kpi glass">
-        <div class="kpi-title">Mua chuyển khoản (${esc(S.focusCurrency)})</div>
-        <div class="kpi-val is-buy">${nf(latest.transfer_buy)}</div>
-        <div class="kpi-sub">${esc(bank.name)} · ${fmtDate(latest.date)}</div>
+        <div class="kpi-title">${esc(buyLabel)}</div>
+        <div class="kpi-val is-buy">${nf(buy)}</div>
+        <div class="kpi-sub">${buySub}</div>
       </div>
       <div class="kpi glass">
-        <div class="kpi-title">Bán chuyển khoản (${esc(S.focusCurrency)})</div>
-        <div class="kpi-val is-sell">${nf(latest.transfer_sell)}</div>
+        <div class="kpi-title">${esc(sellLabel)}</div>
+        <div class="kpi-val is-sell">${nf(sell)}</div>
         <div class="kpi-sub">${esc(quoteRef)}</div>
       </div>
       <div class="kpi glass">
-        <div class="kpi-title">Tỷ giá trung bình</div>
+        <div class="kpi-title">${esc(midLabel)}</div>
         <div class="kpi-val">${nf(mid)}</div>
-        <div class="kpi-sub">(Mua CK + Bán CK) / 2</div>
+        <div class="kpi-sub">${esc(midSub)}</div>
       </div>
       <div class="kpi glass">
         <div class="kpi-title">Kỳ dữ liệu</div>
@@ -355,23 +419,36 @@
     }
     const series = currencySeries();
     const bank = getBank(S.focusBankId);
-    $("#chartTitle").textContent = `Diễn biến tỷ giá ${S.focusCurrency} — ${bank.name}`;
+    const displayCcy = currencyDisplayLabel(S.focusCurrency);
+    const cashMode = isCashTierSeries(series);
+    if ($("#lgBuyLabel")) $("#lgBuyLabel").textContent = cashMode ? "Mua tiền mặt" : "Mua chuyển khoản";
+    if ($("#lgSellLabel")) $("#lgSellLabel").textContent = cashMode ? "Bán tiền mặt" : "Bán chuyển khoản";
+    if ($("#lgMidLabel")) $("#lgMidLabel").textContent = cashMode ? "Tỷ giá TB tiền mặt" : "Tỷ giá trung bình";
+
+    $("#chartTitle").textContent = `Diễn biến tỷ giá ${displayCcy} — ${bank.name}`;
     $("#chartSub").textContent = series.length
       ? `${fmtDate(series[0].date)} – ${fmtDate(series[series.length - 1].date)} (${series.length} ngày giao dịch)`
-      : `Chưa có dữ liệu cho ${bank.name} (${S.focusCurrency})`;
+      : `Chưa có dữ liệu cho ${bank.name} (${displayCcy})`;
 
-    const pts = series
-      .filter((r) => r.transfer_buy != null || r.transfer_sell != null)
-      .map((r) => ({
-        date: r.date,
-        t: parse(r.date).getTime(),
-        buy: r.transfer_buy,
-        sell: r.transfer_sell,
-        mid: midRate(r),
-      }));
+    const pts = [];
+    for (let i = 0; i < series.length; i++) {
+      const r = series[i];
+      const sr = seriesRates(r, cashMode);
+      if (sr.buy != null || sr.sell != null) {
+        pts.push({
+          date: r.date,
+          dmy: r._dmy || fmtDate(r.date),
+          t: r._ts || parse(r.date).getTime(),
+          buy: sr.buy,
+          sell: sr.sell,
+          mid: sr.mid,
+          cashBuy: r.cash_buy,
+        });
+      }
+    }
 
     if (!pts.length) {
-      box.innerHTML = `<div class="chart-empty">Chưa có dữ liệu biểu đồ cho ${esc(bank.name)} (${esc(S.focusCurrency)}) — hãy bấm <b>Tải dữ liệu tỷ giá</b>.</div>`;
+      box.innerHTML = `<div class="chart-empty">Chưa có dữ liệu biểu đồ cho ${esc(bank.name)} (${esc(displayCcy)}) — hãy bấm <b>Tải dữ liệu tỷ giá</b>.</div>`;
       return;
     }
 
@@ -382,9 +459,14 @@
     let tmax = pts[pts.length - 1].t;
     if (tmin === tmax) { tmin -= 864e5; tmax += 864e5; }
 
-    const allV = pts.flatMap((p) => [p.buy, p.sell, p.mid]).filter((v) => v != null);
-    let vmin = Math.min(...allV);
-    let vmax = Math.max(...allV);
+    let vmin = Infinity;
+    let vmax = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.buy != null) { if (p.buy < vmin) vmin = p.buy; if (p.buy > vmax) vmax = p.buy; }
+      if (p.sell != null) { if (p.sell < vmin) vmin = p.sell; if (p.sell > vmax) vmax = p.sell; }
+      if (p.mid != null) { if (p.mid < vmin) vmin = p.mid; if (p.mid > vmax) vmax = p.mid; }
+    }
     const padV = (vmax - vmin) * 0.14 || vmax * 0.01 || 1;
     vmin -= padV;
     vmax += padV;
@@ -401,10 +483,17 @@
     const xTicks = [];
     for (let d = new Date(tmin); d.getTime() <= tmax + 1; d = addDays(d, stepDays)) xTicks.push(d.getTime());
 
-    const pathFor = (key) => pts
-      .filter((p) => p[key] != null)
-      .map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y(p[key]).toFixed(1)}`)
-      .join("");
+    const pathFor = (key) => {
+      let s = "";
+      let first = true;
+      for (let i = 0; i < pts.length; i++) {
+        const v = pts[i][key];
+        if (v == null) continue;
+        s += `${first ? "M" : "L"}${X(pts[i].t).toFixed(1)},${Y(v).toFixed(1)}`;
+        first = false;
+      }
+      return s;
+    };
 
     let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><g class="axis">`;
     yTicks.forEach((v) => {
@@ -427,45 +516,101 @@
         if (p.sell != null) svg += `<circle cx="${X(p.t)}" cy="${Y(p.sell)}" r="3" fill="#16a34a" stroke="#fff" stroke-width="1.5" />`;
       });
     }
-    svg += `<line class="hover-line hidden" id="hLine" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" /><g id="hPts"></g>`;
+    svg += `<line class="hover-line hidden" id="hLine" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" />`;
+    svg += `<circle id="hDotBuy" class="hidden" r="4.5" fill="#2563eb" stroke="#fff" stroke-width="2" />`;
+    svg += `<circle id="hDotSell" class="hidden" r="4.5" fill="#16a34a" stroke="#fff" stroke-width="2" />`;
     svg += `<rect id="hArea" x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" style="cursor:crosshair" /></svg>`;
     box.innerHTML = svg;
 
     const hArea = $("#hArea", box);
     const hLine = $("#hLine", box);
-    const hPts = $("#hPts", box);
+    const hDotBuy = $("#hDotBuy", box);
+    const hDotSell = $("#hDotSell", box);
     const tip = $("#tooltip");
 
-    hArea.addEventListener("mousemove", (e) => {
-      const rect = box.getBoundingClientRect();
-      const mx = ((e.clientX - rect.left) / rect.width) * W;
+    let boxRect = null;
+    let tipW = 200;
+    let lastBest = null;
+    let rafId = 0;
+    let lastMx = 0;
+    let lastMy = 0;
+
+    const findNearest = (tGuess) => {
+      let lo = 0;
+      let hi = pts.length - 1;
+      while (lo < hi) {
+        const midIdx = (lo + hi) >> 1;
+        if (pts[midIdx].t < tGuess) lo = midIdx + 1;
+        else hi = midIdx;
+      }
+      if (lo > 0 && Math.abs(pts[lo - 1].t - tGuess) < Math.abs(pts[lo].t - tGuess)) return pts[lo - 1];
+      return pts[lo];
+    };
+
+    const paintHover = () => {
+      rafId = 0;
+      if (!boxRect) boxRect = box.getBoundingClientRect();
+      const mx = ((lastMx - boxRect.left) / (boxRect.width || 1)) * W;
       const tGuess = tmin + ((mx - m.l) / (W - m.l - m.r)) * (tmax - tmin);
-      let best = pts[0];
-      for (const p of pts) if (Math.abs(p.t - tGuess) < Math.abs(best.t - tGuess)) best = p;
+      const best = findNearest(tGuess);
 
-      const x = X(best.t);
-      hLine.setAttribute("x1", x);
-      hLine.setAttribute("x2", x);
-      hLine.classList.remove("hidden");
-      let dots = "";
-      if (best.buy != null) dots += `<circle cx="${x}" cy="${Y(best.buy)}" r="4.5" fill="#2563eb" stroke="#fff" stroke-width="2" />`;
-      if (best.sell != null) dots += `<circle cx="${x}" cy="${Y(best.sell)}" r="4.5" fill="#16a34a" stroke="#fff" stroke-width="2" />`;
-      hPts.innerHTML = dots;
+      if (best !== lastBest) {
+        lastBest = best;
+        const x = X(best.t);
+        hLine.setAttribute("x1", x);
+        hLine.setAttribute("x2", x);
+        hLine.classList.remove("hidden");
+        if (best.buy != null) {
+          hDotBuy.setAttribute("cx", x);
+          hDotBuy.setAttribute("cy", Y(best.buy));
+          hDotBuy.classList.remove("hidden");
+        } else {
+          hDotBuy.classList.add("hidden");
+        }
+        if (best.sell != null) {
+          hDotSell.setAttribute("cx", x);
+          hDotSell.setAttribute("cy", Y(best.sell));
+          hDotSell.classList.remove("hidden");
+        } else {
+          hDotSell.classList.add("hidden");
+        }
+        const bLbl = cashMode ? "Mua TM" : "Mua CK";
+        const sLbl = cashMode ? "Bán TM" : "Bán CK";
+        const extra = (!cashMode && best.cashBuy != null)
+          ? `<div class="t-row"><span>Mua TM</span><b>${nf(best.cashBuy)}</b></div>`
+          : "";
+        tip.innerHTML = `
+          <div class="t-head">${best.dmy}</div>
+          <div class="t-row"><span>${bLbl}</span><b>${nf(best.buy)}</b></div>
+          <div class="t-row"><span>${sLbl}</span><b>${nf(best.sell)}</b></div>
+          <div class="t-row"><span>Trung bình</span><b>${nf(best.mid)}</b></div>
+          ${extra}
+        `;
+        tip.classList.add("show");
+        tipW = tip.offsetWidth || 200;
+      }
 
-      tip.innerHTML = `
-        <div class="t-head">${fmtDate(best.date)}</div>
-        <div class="t-row"><span>Mua CK</span><b>${nf(best.buy)}</b></div>
-        <div class="t-row"><span>Bán CK</span><b>${nf(best.sell)}</b></div>
-        <div class="t-row"><span>Trung bình</span><b>${nf(best.mid)}</b></div>
-      `;
-      tip.classList.add("show");
-      const tx = e.clientX + 14;
-      tip.style.left = (tx + tip.offsetWidth > innerWidth ? e.clientX - tip.offsetWidth - 14 : tx) + "px";
-      tip.style.top = Math.max(12, e.clientY - 24) + "px";
+      const tx = lastMx + 14;
+      const left = tx + tipW > innerWidth ? lastMx - tipW - 14 : tx;
+      const top = Math.max(12, lastMy - 24);
+      tip.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+    };
+
+    hArea.addEventListener("mouseenter", () => {
+      boxRect = box.getBoundingClientRect();
+    });
+    hArea.addEventListener("mousemove", (e) => {
+      lastMx = e.clientX;
+      lastMy = e.clientY;
+      if (!rafId) rafId = requestAnimationFrame(paintHover);
     });
     hArea.addEventListener("mouseleave", () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      lastBest = null;
+      boxRect = null;
       hLine.classList.add("hidden");
-      hPts.innerHTML = "";
+      hDotBuy.classList.add("hidden");
+      hDotSell.classList.add("hidden");
       tip.classList.remove("show");
     });
   }
@@ -486,26 +631,33 @@
         return;
       }
       const series = currencySeries();
-      $("#tableTitle").textContent = `Lịch sử tỷ giá ${S.focusCurrency} — ${bank.name}`;
+      const displayCcy = currencyDisplayLabel(S.focusCurrency);
+      const cashMode = isCashTierSeries(series);
+      $("#tableTitle").textContent = `Lịch sử tỷ giá ${displayCcy} — ${bank.name}`;
       thead.innerHTML = `<tr>
         <th>Ngày</th>
         <th class="num">Mua tiền mặt</th>
+        <th class="num">Bán tiền mặt</th>
         <th class="num">Mua chuyển khoản</th>
         <th class="num">Bán chuyển khoản</th>
         <th class="num">Tỷ giá trung bình</th>
-        <th class="num">Biến động (Bán CK)</th>
+        <th class="num">Biến động (${cashMode ? "Bán TM" : "Bán CK"})</th>
         <th>Cập nhật</th>
       </tr>`;
       if (!series.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">Không có dữ liệu cho ${esc(bank.name)} (${esc(S.focusCurrency)})</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:28px">Không có dữ liệu cho ${esc(bank.name)} (${esc(displayCcy)})</td></tr>`;
         return;
       }
       const rowsDesc = series.slice().reverse();
-      tbody.innerHTML = rowsDesc.map((r, i) => {
+      const parts = new Array(rowsDesc.length);
+      for (let i = 0; i < rowsDesc.length; i++) {
+        const r = rowsDesc[i];
         const prev = rowsDesc[i + 1];
+        const curRate = cashMode ? (r.cash_sell ?? r.transfer_sell) : r.transfer_sell;
+        const prevRate = prev ? (cashMode ? (prev.cash_sell ?? prev.transfer_sell) : prev.transfer_sell) : null;
         let deltaHtml = '<span class="delta-flat">—</span>';
-        if (prev && r.transfer_sell != null && prev.transfer_sell != null) {
-          const diff = r.transfer_sell - prev.transfer_sell;
+        if (prev && curRate != null && prevRate != null) {
+          const diff = curRate - prevRate;
           if (Math.abs(diff) < 1e-6) deltaHtml = '<span class="delta-flat">0,00</span>';
           else if (diff > 0) deltaHtml = `<span class="delta-up">+${nf(diff)}</span>`;
           else deltaHtml = `<span class="delta-down">${nf(diff)}</span>`;
@@ -515,38 +667,50 @@
         const qInfo = qNo && !qNo.includes(":")
           ? [`#${qNo}`, qt].filter(Boolean).join(" · ")
           : qt || qNo || "Cuối ngày";
-        return `<tr>
-          <td class="mono">${fmtDate(r.date)}</td>
+        const sr = seriesRates(r, cashMode);
+        parts[i] = `<tr>
+          <td class="mono">${r._dmy || fmtDate(r.date)}</td>
           <td class="num">${nf(r.cash_buy)}</td>
+          <td class="num">${nf(r.cash_sell)}</td>
           <td class="num">${nf(r.transfer_buy)}</td>
           <td class="num"><b>${nf(r.transfer_sell)}</b></td>
-          <td class="num">${nf(midRate(r))}</td>
+          <td class="num">${nf(sr.mid)}</td>
           <td class="num">${deltaHtml}</td>
           <td class="muted">${esc(qInfo)}</td>
         </tr>`;
-      }).join("");
+      }
+      tbody.innerHTML = parts.join("");
     } else {
       const latestDate = bRows.reduce((m, r) => (r.date > m ? r.date : m), "");
       $("#tableTitle").textContent = latestDate
         ? `Bảng tất cả ngoại tệ (${bank.name}) — Ngày ${fmtDate(latestDate)}`
         : `Bảng tất cả ngoại tệ (${bank.name})`;
       const dayRows = bRows.filter((r) => r.date === latestDate);
+      const order = sortCurrencyCodes(dayRows.map((r) => r.code));
+      const rankMap = new Map(order.map((c, idx) => [c, idx]));
+      dayRows.sort((a, b) => (rankMap.get(a.code) ?? 999) - (rankMap.get(b.code) ?? 999));
       thead.innerHTML = `<tr>
         <th>Mã NT</th>
         <th>Tên ngoại tệ</th>
         <th class="num">Mua tiền mặt</th>
+        <th class="num">Bán tiền mặt</th>
         <th class="num">Mua chuyển khoản</th>
         <th class="num">Bán chuyển khoản</th>
         <th class="num">Tỷ giá trung bình</th>
       </tr>`;
-      tbody.innerHTML = dayRows.map((r) => `<tr>
-        <td><span class="code-pill">${esc(r.code)}</span></td>
+      tbody.innerHTML = dayRows.map((r) => {
+        const cashMode = isCashTierSeries([r]);
+        const sr = seriesRates(r, cashMode);
+        return `<tr>
+        <td><span class="code-pill">${esc(r.variant || r.code)}</span></td>
         <td>${esc(r.name)}</td>
         <td class="num">${nf(r.cash_buy)}</td>
+        <td class="num">${nf(r.cash_sell)}</td>
         <td class="num">${nf(r.transfer_buy)}</td>
         <td class="num"><b>${nf(r.transfer_sell)}</b></td>
-        <td class="num">${nf(midRate(r))}</td>
-      </tr>`).join("");
+        <td class="num">${nf(sr.mid)}</td>
+      </tr>`;
+      }).join("");
     }
   }
 
@@ -583,7 +747,7 @@
       $("#progressCount").textContent = `${done} / ${total} lượt (${pct}%)`;
       if (done < total) {
         const elapsedSec = Math.max(0.15, (performance.now() - (S.fetchStartMs || performance.now())) / 1000);
-        const perTask = done >= 3 ? elapsedSec / done : 0.20;
+        const perTask = done >= 4 ? elapsedSec / done : 0.08;
         const remainSec = Math.max(1, Math.ceil((total - done) * perTask));
         $("#progressText").textContent = `Đang tải dữ liệu ${validBankCount} ngân hàng · Còn khoảng ~${fmtDuration(remainSec)}`;
       } else {
@@ -634,6 +798,13 @@
     S.es = es;
     let errMsg = "";
     let totalTasks = 0;
+    let progRaf = 0;
+    let pendingDone = 0;
+    let pendingTotal = 0;
+    const flushProgress = () => {
+      progRaf = 0;
+      if (S.loading) setLoading(true, pendingDone, pendingTotal);
+    };
 
     es.onmessage = (m) => {
       const ev = JSON.parse(m.data);
@@ -642,19 +813,26 @@
         setLoading(true, 0, totalTasks);
       } else if (ev.type === "item") {
         if (ev.status === "ok") {
-          (ev.fx || []).forEach((r) => {
+          const list = ev.fx || [];
+          for (let i = 0; i < list.length; i++) {
+            const r = list[i];
             const k = `${ev.bank}|${r.date}|${r.code}`;
             if (!seenPrimary.has(k)) {
               seenPrimary.add(k);
               r.bankId = ev.bank;
+              r._ts = parse(r.date).getTime();
+              r._dmy = fmtDate(r.date);
               S.rows.push(r);
             }
-          });
+          }
         } else if (ev.status === "error" && !errMsg) {
           errMsg = ev.error || "Lỗi tải dữ liệu";
         }
-        setLoading(true, ev.done, ev.total || totalTasks);
+        pendingDone = ev.done;
+        pendingTotal = ev.total || totalTasks;
+        if (!progRaf) progRaf = requestAnimationFrame(flushProgress);
       } else if (ev.type === "done") {
+        if (progRaf) { cancelAnimationFrame(progRaf); progRaf = 0; }
         es.close();
         S.es = null;
         setLoading(false);
@@ -671,6 +849,7 @@
       }
     };
     es.onerror = () => {
+      if (progRaf) { cancelAnimationFrame(progRaf); progRaf = 0; }
       if (!S.loading) return;
       es.close();
       S.es = null;
@@ -889,7 +1068,7 @@
     const ua = navigator.userAgent || "";
     const osLabel = /Win/i.test(ua) ? "Windows" : /Mac/i.test(ua) ? "macOS" : /Linux/i.test(ua) ? "Linux" : "Trình duyệt";
     return {
-      version: S.appVersion || "1.3.0",
+      version: S.appVersion || "1.4.0",
       platform: osLabel,
       banks,
       currencies,
