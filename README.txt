@@ -6,7 +6,7 @@ FX Harvest (v1.4.0) — Công cụ Tải Tỷ giá Tự động & Xuất Sổ Ng
    mại Việt Nam và xuất sổ theo dõi ngoại tệ (TK 112) trên Excel, thay thế hoàn
    toàn thao tác tra cứu và nhập tỷ giá thủ công từng ngày.
 
-2. Cài đặt & Mở ứng dụng (1-Click, không cần cài Python)
+2. Cài đặt & Mở ứng dụng
    Tải bản phát hành mới nhất tại:
    https://github.com/huynzabao/FX-Harvest/releases/latest
 
